@@ -653,21 +653,51 @@ Page({
         const file = res.tempFiles && res.tempFiles[0]
         if (!file) return
         const path = file.tempFilePath
-        wx.showLoading({ title: '正在裁切', mask: true })
-        const applyPicked = (pickedPath) => {
-          if (this._unloaded || !pickedPath) return
-          // 换图时把上一张还没提交的草稿删掉，避免云存储里越堆越多
-          this.discardQrDraft()
-          this._qrNeedsLogin = false
-          this.setData({ 'form.groupQrCode': pickedPath })
-          this.clearError('groupQrCode')
-          this.readQrText(pickedPath)
-        }
-        cropQrImage(path, this)
-          .then(applyPicked, () => applyPicked(path))
-          .then(() => wx.hideLoading())
+        // 换图时把上一张还没提交的草稿删掉，避免云存储里越堆越多
+        this.discardQrDraft()
+        this._qrNeedsLogin = false
+        // OCR 必须读取包含群名、时间、路线说明的完整截图；裁切图只用于预览和提交
+        this._qrSourcePath = path
+        this.setData({ 'form.groupQrCode': path })
+        this.clearError('groupQrCode')
+        this._qrProcessTask = this.processQrSource(path)
       },
     })
+  },
+
+  /**
+   * 先提取原截图文字，再裁出二维码。
+   * 未登录时保留原图并等待登录回调，避免拿裁切后的正方形图做 OCR 而丢掉周边文案。
+   */
+  processQrSource(path) {
+    const source = String(path || '')
+    if (!source) return Promise.resolve('')
+    wx.showLoading({ title: '正在识别', mask: true })
+    return Promise.resolve(this.readQrText(source))
+      .then((outcome) => {
+        if (this._unloaded || this._qrSourcePath !== source) return ''
+        if (outcome && outcome.deferred) return ''
+        return cropQrImage(source, this).catch(() => source)
+      })
+      .then((pickedPath) => {
+        if (!pickedPath || this._unloaded || this._qrSourcePath !== source) return ''
+        // OCR 草稿是完整原图，提交时不能复用它；真正引用的是下面替换后的裁切图
+        this.discardQrDraft()
+        this._qrSourcePath = ''
+        this._qrNeedsLogin = false
+        this.setData({ 'form.groupQrCode': pickedPath })
+        return pickedPath
+      })
+      .then(
+        (pickedPath) => {
+          wx.hideLoading()
+          return pickedPath
+        },
+        () => {
+          wx.hideLoading()
+          return source
+        }
+      )
   },
 
   removeGroupQr() {
@@ -677,14 +707,16 @@ Page({
       // 让还在路上的识别结果作废，别把已删除二维码的文字填进介绍
       this._qrSeq = (this._qrSeq || 0) + 1
       this._qrNeedsLogin = false
+      this._qrSourcePath = ''
+      this._qrProcessTask = null
       this.setData({ 'form.groupQrCode': '' })
     })
   },
 
   /**
    * 选好二维码后：登录 → 上传临时文件 → 云函数 OCR → 回填活动介绍。
-   * 二维码图片本来要等到提交才上传；这里先传一份草稿，提交时直接复用同一个 fileID，
-   * 不会重复上传，也不会因为 OCR 失败让用户发不出去。
+   * 这里上传的是完整原图，仅用于读取截图文字；OCR 后由 processQrSource 裁出码图，
+   * 原图草稿随即删除，提交时再上传最终裁切图。OCR 失败也不会影响用户继续发布。
    */
   readQrText(path) {
     const seq = (this._qrSeq = (this._qrSeq || 0) + 1)
@@ -692,11 +724,11 @@ Page({
     this._qrDraft = draft
     draft.task = this.whenUserReady()
       .then(() => {
-        if (seq !== this._qrSeq) return null
+        if (seq !== this._qrSeq) return { deferred: false }
         if (!this.currentUser()) {
           // 登录后再补跑；选图这一步不打断用户，也不展示任何状态
           this._qrNeedsLogin = true
-          return null
+          return { deferred: true }
         }
         const file = config.useMock ? Promise.resolve(path) : uploadImage(path, 'qrcode-draft')
         return file
@@ -714,12 +746,16 @@ Page({
           .then((fileID) => (fileID ? api.ocrQr(fileID) : null))
       })
       .then((res) => {
-        if (!res || seq !== this._qrSeq || this._unloaded) return
+        if (res && res.deferred) return res
+        if (!res || seq !== this._qrSeq || this._unloaded) return { deferred: false }
         this.applyQrOcr(res)
+        return { deferred: false }
       })
       .catch(() => {
         // 识别失败静默处理：保留手写入口，不向用户展示失败状态
+        return { deferred: false }
       })
+    return draft.task
   },
 
   /**
@@ -837,13 +873,13 @@ Page({
     this.setData({ 'form.desc': value, descCount: value.length })
   },
 
-  /** 登录成功：如果选图时还没登录，这里补跑一次文字识别 */
+  /** 登录成功：如果选图时还没登录，这里先补跑文字识别，再做二维码裁切 */
   onUserChanged() {
     if (!this._qrNeedsLogin) return
-    const path = this.data.form.groupQrCode
+    const path = this._qrSourcePath || this.data.form.groupQrCode
     if (!path) return
     this._qrNeedsLogin = false
-    this.readQrText(path)
+    this._qrProcessTask = this.processQrSource(path)
   },
 
   toggleAgree() {
@@ -1023,30 +1059,38 @@ Page({
    * Mock 模式直接透传，保持本地流程不变
    */
   uploadFiles(payload) {
-    // 提交时 OCR 可能还在跑：最多等一小会儿，让「识别后自动填介绍」赶在落库前生效；
-    // 超时就按当前表单提交，识别晚到也不影响发布
-    const draft = this._qrDraft
-    const pending =
-      draft && draft.path === payload.groupQrCode && draft.task
-        ? Promise.race([draft.task.catch(() => {}), delay(QR_OCR_WAIT)])
-        : Promise.resolve()
-    return pending.then(() => {
-      // 等待期间 OCR 可能刚把文字填进介绍，所以 payload 里的 desc 取提交这一刻的值
-      const live = this.data && this.data.form
-      const form = Object.assign({}, payload)
-      if (live && live.desc !== undefined) form.desc = String(live.desc || '')
-      if (config.useMock) return form
-      const latest = this._qrDraft
-      const reusable =
-        latest && latest.path === form.groupQrCode && latest.fileID ? latest.fileID : ''
-      const qrUpload = reusable
-        ? Promise.resolve(reusable)
-        : uploadImage(form.groupQrCode, 'qrcode')
-      return Promise.all([uploadImage(form.cover, 'cover'), qrUpload]).then((res) => {
-        if (reusable && latest) latest.used = true
-        return Object.assign({}, form, { cover: res[0], groupQrCode: res[1] })
+    // 选图后可能先提取截图文字、再裁切二维码。提交必须等这条任务结束，
+    // 否则未登录回调与发布同时发生时，会把还没处理的完整截图抢先上传。
+    const preparing = this._qrProcessTask || Promise.resolve()
+    return Promise.resolve(preparing)
+      .catch(() => {})
+      .then(() => {
+        // 提交时 OCR 可能还在跑：最多等一小会儿，让「识别后自动填介绍」赶在落库前生效；
+        // 超时就按当前表单提交，识别晚到也不影响发布
+        const draft = this._qrDraft
+        const pending =
+          draft && draft.path === payload.groupQrCode && draft.task
+            ? Promise.race([draft.task.catch(() => {}), delay(QR_OCR_WAIT)])
+            : Promise.resolve()
+        return pending.then(() => {
+          // 等待期间 OCR 可能刚把文字、二维码处理结果填进表单，所以取提交这一刻的值
+          const live = this.data && this.data.form
+          const form = Object.assign({}, payload)
+          if (live && live.desc !== undefined) form.desc = String(live.desc || '')
+          if (live && live.groupQrCode !== undefined) form.groupQrCode = live.groupQrCode
+          if (config.useMock) return form
+          const latest = this._qrDraft
+          const reusable =
+            latest && latest.path === form.groupQrCode && latest.fileID ? latest.fileID : ''
+          const qrUpload = reusable
+            ? Promise.resolve(reusable)
+            : uploadImage(form.groupQrCode, 'qrcode')
+          return Promise.all([uploadImage(form.cover, 'cover'), qrUpload]).then((res) => {
+            if (reusable && latest) latest.used = true
+            return Object.assign({}, form, { cover: res[0], groupQrCode: res[1] })
+          })
+        })
       })
-    })
   },
 
   onLogin(e) {

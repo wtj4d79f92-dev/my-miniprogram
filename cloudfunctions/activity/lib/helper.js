@@ -134,6 +134,8 @@ function publicActivity(doc, openid) {
   item.isOrganizer = !!openid && !!organizer.openid && organizer.openid === openid
   item.joinedPeople = joinedPeople.map(publicMember)
   item.organizer = publicMember(organizer)
+  // 计数功能上线前的历史活动没有该字段，统一按 0 次兼容
+  item.viewCount = Math.max(0, Number(doc.viewCount) || 0)
   // 过了展示期（发布满 7 天）/ 集合时间的活动对外一律按「已关闭」处理，见 lib/expire.js
   applyAutoClose(item)
   return item

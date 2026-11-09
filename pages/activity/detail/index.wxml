@@ -124,6 +124,10 @@
               <text class="info-label">状态</text>
               <text class="status {{activity.isClosed ? 'closed' : (activity.isFull ? 'full' : 'recruiting')}}">{{statusText}}</text>
             </view>
+            <view class="info-item">
+              <text class="info-label">浏览次数</text>
+              <text class="info-value">{{activity.viewCount}} 次</text>
+            </view>
           </view>
         </view>
 
@@ -145,24 +149,9 @@
           </view>
           <view class="prep-row">
             <text class="prep-label">同行伙伴</text>
-            <text class="prep-value">{{activity.joinedCount}} 人已报名，名单见下方</text>
+            <text class="prep-value">{{activity.joinedCount}} 人已报名</text>
           </view>
-          <text class="prep-note">{{activity.groupQrCode ? '退出活动、查看同行成员都在本页完成；想进活动群时，点底部「查看二维码」。' : '退出活动、查看同行成员都在本页完成，不需要额外渠道。'}}</text>
-        </view>
-
-        <!-- 已报名：只对参与者展示（发起人 / 已报名本人）。未报名的浏览者看不到报名名单，
-             也看不到「还没有人报名，快来抢沙发」这种空名单。名单口径与留言区一致 -->
-        <view wx:if="{{activity.joined || isOrganizer}}" class="card">
-          <view class="section-head inner-head">
-            <text class="section-title">已报名 ({{activity.joinedCount}})</text>
-          </view>
-          <view wx:if="{{activity.avatarList.length}}" class="member-list">
-            <view class="member" wx:for="{{activity.avatarList}}" wx:key="key">
-              <avatar url="{{item.avatarUrl}}" color="{{item.avatarColor}}" text="{{item.avatarText}}" size="sm"></avatar>
-              <text class="member-name ellipsis">{{item.nickName}}</text>
-            </view>
-          </view>
-          <text wx:else class="member-empty">还没有人报名，快来抢沙发</text>
+          <text class="prep-note">{{activity.groupQrCode ? '退出活动可在本页完成；想进活动群时，点底部「查看二维码」。' : '退出活动可在本页完成，不需要额外渠道。'}}</text>
         </view>
 
         <!-- 活动介绍 -->

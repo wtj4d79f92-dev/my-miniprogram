@@ -982,6 +982,23 @@ async function run() {
   log(guestDetail === null, '详情：未登录用户看不到未过审活动')
   const legacyDetail = await callActivity('detail', { id: 'act_legacy' }, OTHER)
   log(!!legacyDetail, '详情：历史数据对所有人可见')
+  const viewedOnce = await callActivity(
+    'detail',
+    { id: 'act_approved', countView: true },
+    OTHER
+  )
+  const viewedTwice = await callActivity(
+    'detail',
+    { id: 'act_approved', countView: true },
+    OTHER
+  )
+  const viewedWithoutCount = await callActivity('detail', { id: 'act_approved' }, OTHER)
+  log(
+    viewedOnce.viewCount === 1 &&
+      viewedTwice.viewCount === 2 &&
+      viewedWithoutCount.viewCount === 2,
+    '详情：每次打开累计浏览次数，普通读取不额外计数'
+  )
 
   /* ---------- activity 云函数：发布与编辑 ---------- */
   const form = {

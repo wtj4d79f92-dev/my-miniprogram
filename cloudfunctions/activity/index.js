@@ -615,7 +615,26 @@ async function list(event, openid) {
 }
 
 async function detail(event, openid) {
-  const doc = await getActivity(event.id)
+  const id = String((event && event.id) || '')
+  const countView = !!(event && event.countView)
+  let doc = null
+  if (countView) {
+    // 浏览计数与可见性判断放在同一事务里：并发打开时不会互相覆盖，
+    // 审核中 / 已下架的活动也不会产生无意义的浏览数。
+    doc = await db.runTransaction(async (transaction) => {
+      const current = await txDoc(transaction, 'activities', id)
+      if (!current) return null
+      const organizer = current.organizer || {}
+      if (!isApproved(current) && organizer.openid !== openid) return null
+      const nextCount = Math.max(0, Number(current.viewCount) || 0) + 1
+      await transaction.collection('activities').doc(id).update({
+        data: { viewCount: nextCount },
+      })
+      return Object.assign({}, current, { viewCount: nextCount })
+    })
+  } else {
+    doc = await getActivity(id)
+  }
   if (!doc) return null
   const organizer = doc.organizer || {}
   // 审核中 / 未通过的活动只有发起人自己能预览，其他人一律按「不存在」处理
@@ -866,6 +885,7 @@ async function create(event, openid) {
   const doc = Object.assign({}, normalized.data, auditPatch(), machine, auto, reject, {
     joinedPeople: [],
     joinedCount: 0,
+    viewCount: 0,
     organizer: memberOf(user),
     createTime: Date.now(),
     status: RECRUITING,

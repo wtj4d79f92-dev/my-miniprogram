@@ -63,7 +63,13 @@
              没头像时标签跟上面的「地点 / 全程」左对齐，有头像时再让出间距 -->
         <text class="act-type-tag {{act.avatarList.length ? 'with-avatars' : ''}}">{{act.typeName}}</text>
       </view>
-      <text class="act-fee">{{act.feeText}}</text>
+      <view class="act-foot-right">
+        <view class="act-views">
+          <image class="act-view-icon" src="{{viewIcon}}" mode="aspectFit"></image>
+          <text class="act-view-count">{{act.viewCount}} 次</text>
+        </view>
+        <text class="act-fee">{{act.feeText}}</text>
+      </view>
     </view>
 
     <view wx:if="{{showToolbar}}" class="act-toolbar">

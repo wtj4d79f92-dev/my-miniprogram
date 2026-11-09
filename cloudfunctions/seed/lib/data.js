@@ -210,6 +210,7 @@ function buildDocs(now, options) {
       tags: TAG_TYPES.indexOf(seed.type) > -1 ? seed.tags || [] : [],
       joinedPeople: pickMembers(index * 3, joinedCount, organizer.openid),
       joinedCount,
+      viewCount: 0,
       organizer: memberOf(organizer),
       createTime,
       submitTime,

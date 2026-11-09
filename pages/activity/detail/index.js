@@ -212,7 +212,7 @@ Page({
     const id = resolveActivityId(options)
     const app = getApp()
     this.setData({ id, singlePage: isSinglePageMode(), user: app.globalData.user })
-    this.loadDetail()
+    this.loadDetail({ countView: true })
   },
 
   onShow() {
@@ -225,10 +225,10 @@ Page({
     this._hasShown = true
   },
 
-  loadDetail() {
+  loadDetail(options) {
     this.setData({ loading: true, loadError: '' })
     return api
-      .detail(this.data.id)
+      .detail(this.data.id, { countView: !!(options && options.countView) })
       .then((activity) => {
         if (!activity) {
           ui.setPageTitle('活动详情 · 旷行吖')
@@ -254,7 +254,7 @@ Page({
 
   /** 加载失败后的重试：单页模式下的失败多半是网络抖动或云开发权限没配好，让用户能再试一次 */
   retryLoad() {
-    return this.loadDetail()
+    return this.loadDetail({ countView: true })
   },
 
   applyActivity(raw) {
@@ -272,14 +272,9 @@ Page({
     if (activity.qrUrl) this._mediaUrl[activity.groupQrCode] = activity.qrUrl
     activity.coverSrc = activity.coverUrl || this._mediaUrl[activity.cover] || activity.cover
     activity.qrSrc = activity.qrUrl || this._mediaUrl[activity.groupQrCode] || activity.groupQrCode
-    // 云端下发的成员快照只留昵称 / 头像（不带 openid），列表 key 用下标生成
-    activity.joinedPeople = raw.joinedPeople || []
     // 活动类型对应的分享海报：这里有类型了，趁渲染的空档先探测一次（异步，不阻塞），
     // 用户点分享时 onShareAppMessage 里就能同步取到，不必等回调里再做异步
     preparePoster(activity.type)
-    activity.avatarList = activity.joinedPeople.map((member, index) =>
-      Object.assign({}, member, { key: `member_${index}` })
-    )
     // 展示期届满 / 集合时间已过的活动由服务端标记（expired / startPassed），对外一律按已关闭处理。
     // 本地再兜一次：云函数还没更新到最新版时也不会把过期活动当成还在招募。
     activity.startPassed = !!raw.startPassed || expire.isPastStart(raw)

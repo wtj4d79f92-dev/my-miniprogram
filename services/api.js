@@ -468,7 +468,7 @@ const mockApi = {
     })
   },
 
-  detail(id) {
+  detail(id, options) {
     const activity = mock.findActivity(id)
     if (!activity) return withDelay(null)
     const user = mock.currentUser()
@@ -476,6 +476,10 @@ const mockApi = {
     // 审核中 / 未通过的活动只有发起人自己能预览，其他人按「不存在」处理
     if (!audit.isApproved(activity) && !isOrganizer) return withDelay(null)
     const result = deepClone(activity)
+    result.viewCount = Math.max(0, Number(result.viewCount) || 0)
+    if (options && options.countView) {
+      result.viewCount = mock.saveViewCount(activity.id, result.viewCount + 1)
+    }
     // 过了展示期 / 集合时间的活动对外按「已关闭」下发（与云函数 publicActivity 同口径）
     expire.applyAutoClose(result)
     result.joined = !!user && result.joinedPeople.some((item) => item.openid === user.openid)
@@ -522,6 +526,7 @@ const mockApi = {
       _id: id,
       joinedPeople: [],
       joinedCount: 0,
+      viewCount: 0,
       organizer: mock.memberOf(user),
       createTime: Date.now(),
       status: 'recruiting',
@@ -1246,8 +1251,8 @@ const cloudApi = {
   list(params) {
     return callCloud('list', params)
   },
-  detail(id) {
-    return callCloud('detail', { id })
+  detail(id, options) {
+    return callCloud('detail', { id, countView: !!(options && options.countView) })
   },
   /**
    * 线路词库（数据库 lines 集合）。云端读不到集合 / 集合为空时自己会回退到内置词库；
@@ -1414,6 +1419,8 @@ function decorate(activity) {
     : ''
   item.feeText = feeTextOf(item)
   item.peopleText = `${item.joinedCount}/${item.maxPeople}人`
+  // 浏览计数上线前的历史活动没有该字段，统一从 0 次开始展示
+  item.viewCount = Math.max(0, Number(item.viewCount) || 0)
   item.tagNames = (item.tags || []).map(tagName).filter(Boolean)
   item.periodText = item.endTime ? formatCardDateTime(item.endTime) : '待定'
   item.weekdayName = WEEKDAY_TEXT[item.startWeekday] || ''

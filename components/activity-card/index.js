@@ -1,6 +1,14 @@
 const api = require('../../services/api')
 const location = require('../../utils/location')
 const ui = require('../../utils/ui')
+const { lineIcon } = require('../../utils/line-icons')
+
+/** 浏览次数用的线性眼睛，描边色与 --text-light 保持一致 */
+const VIEW_ICON = lineIcon(
+  '<path d="M2.8 12 C5.1 8.1 8.3 6.2 12 6.2 C15.7 6.2 18.9 8.1 21.2 12 C18.9 15.9 15.7 17.8 12 17.8 C8.3 17.8 5.1 15.9 2.8 12 Z"/>' +
+    '<circle cx="12" cy="12" r="3.1"/>',
+  '#828c98'
+)
 
 /**
  * 卡片上「审核中 / 未通过 / 已到期 / 已关闭」角标的口径，封面上和无封面时的窄标签共用一份。
@@ -33,6 +41,7 @@ Component({
   },
 
   data: {
+    viewIcon: VIEW_ICON,
     // 实际渲染的封面地址：优先用云函数换好的临时链接（见下），拿不到时退回原始 cover
     coverSrc: '',
     // 封面角标 / 无封面时窄标签的文案与状态

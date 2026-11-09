@@ -99,9 +99,9 @@ function capturePublishPage(wx) {
   return definition
 }
 
-async function testChooseGroupQrUsesCroppedImage() {
+async function testChooseGroupQrExtractsOriginalBeforeCropping() {
   const drawCalls = []
-  let cropExported = false
+  const events = []
   const wx = {
     showLoading() {},
     hideLoading() {},
@@ -112,7 +112,7 @@ async function testChooseGroupQrUsesCroppedImage() {
       return makeCanvas(options, drawCalls)
     },
     canvasToTempFilePath(options) {
-      cropExported = true
+      events.push('crop')
       options.success({ tempFilePath: 'wxfile://cropped.png' })
     },
   }
@@ -127,13 +127,19 @@ async function testChooseGroupQrUsesCroppedImage() {
     clearError() {},
     readQrText(value) {
       recognizedPath = value
+      events.push(`ocr-start:${value}`)
+      return Promise.resolve({ deferred: false }).then(() => events.push('ocr-done'))
     },
   })
 
   context.chooseGroupQr()
   await waitFor(new Promise((resolve) => setTimeout(resolve, 30)))
 
-  assert.strictEqual(cropExported, true, '发布页选图后应导出裁切图片')
+  assert.deepStrictEqual(
+    events,
+    ['ocr-start:wxfile://original.png', 'ocr-done', 'crop'],
+    '应先对原截图提取文字，再导出裁切图片'
+  )
   const cropDraw = drawCalls.filter((call) => call.sw === 291 && call.sh === 290)[0]
   assert.deepStrictEqual(
     cropDraw,
@@ -141,11 +147,12 @@ async function testChooseGroupQrUsesCroppedImage() {
     '发布页应绘制二维码区域及周边静区，而不是整张原图'
   )
   assert.strictEqual(context.data.form.groupQrCode, 'wxfile://cropped.png', '预览和后续上传应使用裁切图')
-  assert.strictEqual(recognizedPath, 'wxfile://cropped.png', '二维码 OCR 应读取裁切图')
+  assert.strictEqual(recognizedPath, 'wxfile://original.png', '二维码 OCR 应读取完整原截图')
 }
 
 async function testChooseGroupQrFallsBackWhenQrCannotBeLocated() {
   const drawCalls = []
+  const events = []
   const wx = {
     showLoading() {},
     hideLoading() {},
@@ -156,6 +163,7 @@ async function testChooseGroupQrFallsBackWhenQrCannotBeLocated() {
       return makeCanvas(options, drawCalls, () => new Uint8ClampedArray(320 * 320 * 4).fill(255))
     },
     canvasToTempFilePath() {
+      events.push('crop')
       throw new Error('定位失败时不应该导出裁切图')
     },
   }
@@ -170,12 +178,19 @@ async function testChooseGroupQrFallsBackWhenQrCannotBeLocated() {
     clearError() {},
     readQrText(value) {
       recognizedPath = value
+      events.push(`ocr-start:${value}`)
+      return Promise.resolve({ deferred: false }).then(() => events.push('ocr-done'))
     },
   })
 
   context.chooseGroupQr()
   await waitFor(new Promise((resolve) => setTimeout(resolve, 30)))
 
+  assert.deepStrictEqual(
+    events,
+    ['ocr-start:wxfile://original.png', 'ocr-done'],
+    '定位不到二维码时也应先完成原图文字提取'
+  )
   assert.strictEqual(
     context.data.form.groupQrCode,
     'wxfile://original.png',
@@ -184,9 +199,96 @@ async function testChooseGroupQrFallsBackWhenQrCannotBeLocated() {
   assert.strictEqual(recognizedPath, 'wxfile://original.png', '降级后仍应对原图执行 OCR')
 }
 
+async function testChooseGroupQrWaitsForLoginBeforeCropping() {
+  let canvasCreated = false
+  const wx = {
+    showLoading() {},
+    hideLoading() {},
+    chooseMedia(options) {
+      options.success({ tempFiles: [{ tempFilePath: 'wxfile://original.png' }] })
+    },
+    createOffscreenCanvas() {
+      canvasCreated = true
+      throw new Error('未登录、尚未提取文字时不应开始裁切')
+    },
+  }
+  const definition = capturePublishPage(wx)
+  const context = Object.assign({}, definition, {
+    data: { form: { groupQrCode: '' } },
+    setData(patch) {
+      setData(this, patch)
+    },
+    discardQrDraft() {},
+    clearError() {},
+    readQrText() {
+      return Promise.resolve({ deferred: true })
+    },
+  })
+
+  context.chooseGroupQr()
+  await waitFor(new Promise((resolve) => setTimeout(resolve, 30)))
+
+  assert.strictEqual(canvasCreated, false, '文字提取被登录态延后时不能先裁切')
+  assert.strictEqual(context.data.form.groupQrCode, 'wxfile://original.png', '等待登录时保留完整原图')
+}
+
+async function testUploadFilesWaitsForQrProcessingAndUsesCroppedImage() {
+  const config = require('../services/config')
+  const originalUseMock = config.useMock
+  const uploaded = []
+  let finishProcessing = null
+  const processing = new Promise((resolve) => {
+    finishProcessing = resolve
+  })
+  const wx = {
+    cloud: {
+      uploadFile(options) {
+        uploaded.push(options.filePath)
+        options.success({ fileID: `cloud://test/${options.filePath.split('/').pop()}` })
+      },
+    },
+  }
+  const definition = capturePublishPage(wx)
+  const context = Object.assign({}, definition, {
+    data: {
+      form: {
+        groupQrCode: 'wxfile://original.png',
+        desc: '原介绍',
+      },
+    },
+    _qrProcessTask: processing,
+    _qrDraft: null,
+  })
+
+  config.useMock = false
+  try {
+    const resultPromise = definition.uploadFiles.call(context, {
+      cover: '',
+      groupQrCode: 'wxfile://original.png',
+      desc: '原介绍',
+    })
+    await waitFor(Promise.resolve())
+
+    assert.deepStrictEqual(uploaded, [], '二维码仍在提取/裁切时不能抢先上传原图')
+
+    context.data.form.groupQrCode = 'wxfile://cropped.png'
+    context.data.form.desc = 'OCR 提取的介绍'
+    finishProcessing()
+    const result = await resultPromise
+
+    assert.deepStrictEqual(uploaded, ['wxfile://cropped.png'], '提交时应上传处理后的二维码')
+    assert.strictEqual(result.groupQrCode, 'cloud://test/cropped.png', '提交结果应引用裁切图')
+    assert.strictEqual(result.desc, 'OCR 提取的介绍', '二维码识别后回填的介绍应进入提交内容')
+  } finally {
+    config.useMock = originalUseMock
+  }
+}
+
 async function run() {
-  await testChooseGroupQrUsesCroppedImage()
+  await testChooseGroupQrExtractsOriginalBeforeCropping()
   await testChooseGroupQrFallsBackWhenQrCannotBeLocated()
+  await testChooseGroupQrWaitsForLoginBeforeCropping()
+  await testUploadFilesWaitsForQrProcessingAndUsesCroppedImage()
   console.log('发布二维码裁切测试通过')
 }
 

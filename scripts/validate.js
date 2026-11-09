@@ -3723,8 +3723,9 @@ function checkHardening() {
     '详情页：报名后在小程序内给出行前信息，活动二维码只保留「退出活动」旁的用户主动入口'
   )
   log(
-    detailWxml.indexOf('wx:if="{{activity.joined || isOrganizer}}" class="card"') > -1,
-    '详情页：已报名名单只对参与者（发起人 / 已报名本人）展示，未报名的浏览者不渲染'
+    detailWxml.indexOf('class="member-list"') === -1 &&
+      detailWxml.indexOf('还没有人报名，快来抢沙发') === -1,
+    '详情页：已报名板块已移除，不再渲染报名名单'
   )
 
   /* 活动留言：仅参与者可见的站内沟通，同时也是 UGC —— 三个口子一个都不能少 */

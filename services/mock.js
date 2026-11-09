@@ -10,6 +10,8 @@ const { isExpired, isPastStart, pastStartTimeOf } = require('../utils/expire')
 
 const MOCK_JOIN_MAP = 'mock_join_map'
 const MOCK_STATUS_MAP = 'mock_status_map'
+// 浏览次数覆盖：基础种子数据每次重建，计数单独落本地存储
+const MOCK_VIEW_MAP = 'mock_view_map'
 // 本地审核结果覆盖：{ [活动id]: { auditStatus, auditRemark, auditTime, auditBy } }
 const MOCK_AUDIT_MAP = 'mock_audit_map'
 // 活动留言：{ [活动id]: 留言数组 }，与云端 activity_comments 集合同一套字段口径
@@ -263,6 +265,7 @@ function buildBaseActivities() {
       tags: seed.tags.slice(),
       joinedPeople: members,
       joinedCount: members.length,
+      viewCount: 0,
       organizer: {
         openid: organizer.openid,
         nickName: organizer.nickName,
@@ -290,6 +293,7 @@ function allActivities() {
   const joinMap = getStorage(MOCK_JOIN_MAP, {}) || {}
   const statusMap = getStorage(MOCK_STATUS_MAP, {}) || {}
   const auditMap = getStorage(MOCK_AUDIT_MAP, {}) || {}
+  const viewMap = getStorage(MOCK_VIEW_MAP, {}) || {}
   const list = buildBaseActivities().concat(published.map((item) => deepClone(item)))
   return list.map((item) => {
     const activity = item
@@ -317,6 +321,8 @@ function allActivities() {
     if (auditMap[activity.id]) {
       Object.assign(activity, auditMap[activity.id])
     }
+    // 历史本地活动没有浏览次数，从 0 开始兼容；计数单独持久化，种子数据重建后仍能累计
+    activity.viewCount = Math.max(0, Number(viewMap[activity.id] || activity.viewCount || 0))
     // 审核能力上线前的本地缓存数据没有该字段，按已通过处理（与云函数端口径一致）
     if (activity.auditStatus !== 'pending' && activity.auditStatus !== 'rejected') {
       activity.auditStatus = 'approved'
@@ -384,6 +390,15 @@ function saveStatus(id, patch) {
     closeTime: value.closeTime || 0,
   }
   setStorage(MOCK_STATUS_MAP, statusMap)
+}
+
+/** 浏览次数按活动 id 单独落库，每次打开详情直接累加 */
+function saveViewCount(id, count) {
+  const viewMap = getStorage(MOCK_VIEW_MAP, {}) || {}
+  const value = Math.max(0, Number(count) || 0)
+  viewMap[id] = value
+  setStorage(MOCK_VIEW_MAP, viewMap)
+  return value
 }
 
 /** 本地审核结果覆盖：只写差异，基础数据保持只读 */
@@ -491,6 +506,7 @@ module.exports = {
   MOCK_USERS,
   MOCK_JOIN_MAP,
   MOCK_STATUS_MAP,
+  MOCK_VIEW_MAP,
   MOCK_AUDIT_MAP,
   MOCK_COMMENT_MAP,
   MOCK_NOTIFY_LIST,
@@ -506,6 +522,7 @@ module.exports = {
   squareVisible,
   findActivity,
   saveStatus,
+  saveViewCount,
   saveAudit,
   saveJoin,
   commentList,

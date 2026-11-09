@@ -193,7 +193,42 @@
   margin-left: 36rpx;
 }
 
+.act-foot-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  max-width: 58%;
+  margin-left: 12rpx;
+}
+
+.act-views {
+  display: flex;
+  align-items: center;
+  flex: none;
+  margin-right: 16rpx;
+  color: var(--text-light);
+}
+
+.act-view-icon {
+  flex: none;
+  display: block;
+  width: 24rpx;
+  height: 24rpx;
+  margin-right: 4rpx;
+}
+
+.act-view-count {
+  font-size: 22rpx;
+  color: var(--text-light);
+  white-space: nowrap;
+}
+
 .act-fee {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-size: 28rpx;
   font-weight: 600;
   color: var(--brand);

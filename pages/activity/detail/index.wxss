@@ -411,34 +411,6 @@
   margin: 0 0 20rpx;
 }
 
-.member-list {
-  display: flex;
-  flex-wrap: wrap;
-}
-
-.member {
-  /* 预留 1px，避免部分机型取整后每行只排得下 3 个 */
-  flex: 0 0 calc(25% - 1px);
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  margin-bottom: 22rpx;
-}
-
-.member-name {
-  width: 100%;
-  margin-top: 10rpx;
-  text-align: center;
-  font-size: 22rpx;
-  color: var(--text-sub);
-}
-
-.member-empty {
-  font-size: 26rpx;
-  color: var(--text-light);
-}
-
 .desc-text {
   font-size: 28rpx;
   line-height: 1.8;
