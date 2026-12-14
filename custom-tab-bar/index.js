@@ -8,6 +8,7 @@ Component({
     list: [
       { pagePath: '/pages/home/home', text: '首页', icon: 'home' },
       { pagePath: '/pages/square/index', text: '广场', icon: 'square' },
+      { pagePath: '/pages/article/index', text: '活动资讯', icon: 'article' },
       { pagePath: '/pages/usercenter/index', text: '我的', icon: 'user' },
     ],
   },

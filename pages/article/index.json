@@ -1,0 +1,6 @@
+{
+  "renderer": "webview",
+  "usingComponents": {
+    "empty-state": "/components/empty-state/index"
+  }
+}

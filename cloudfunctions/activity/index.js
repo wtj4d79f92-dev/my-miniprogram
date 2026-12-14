@@ -38,6 +38,10 @@ const {
   summarize,
 } = require('./lib/contentCheck')
 const { MISSING, inspectFiles, collectFileIDs, resolveMedia } = require('./lib/media')
+const {
+  collectArticleMediaFileIDs,
+  resolveArticleHtmlMedia,
+} = require('./lib/article-media')
 // 活动二维码图片文字识别：发布页选好图后先把群公告 / 进群要求提出来，回填活动介绍
 const { recognizeText } = require('./lib/ocrText')
 // 自动关闭：展示期届满（发布满 7 天）、集合时间已过，首页 / 广场不再展示（见 lib/expire.js）
@@ -67,6 +71,7 @@ const {
 } = require('./lib/helper')
 
 const activities = db.collection('activities')
+const articles = db.collection('articles')
 const users = db.collection('users')
 const banners = db.collection('banners')
 const homeOrganizers = db.collection('home_organizers')
@@ -95,6 +100,10 @@ const MAX_PAGE_SIZE = 100
 const LINE_QUERY_LIMIT = 500
 /** 一次返回的线路强度沉淀条数上限：小表，一次取完 */
 const LINE_STATS_LIMIT = 500
+const ARTICLE_PAGE_SIZE = 10
+const ARTICLE_PAGE_MAX = 50
+/** 资讯是小体量内容库，一次取一批后在内存搜索 / 分页，避免要求组合索引 */
+const ARTICLE_QUERY_LIMIT = 500
 // 一天的毫秒数（DAY_MS）与当天 00:00（startOfDay）都取自 lib/expire.js：广场的日期筛选、
 // 「关闭当天可见」与两条自动关闭规则必须共用同一口径
 /** 我的活动一次最多返回的条数（云函数端单次查询上限 100） */
@@ -299,6 +308,112 @@ function attachCoverUrls(rows) {
     })
     return list
   })
+}
+
+/** 列表搜索：普通正文之外，也要能按表格里的城市 / 路线 / 导航地点命中 */
+function articleSearchText(doc) {
+  const article = doc || {}
+  const parts = [article.title, article.summary, article.content]
+  const sheet = article.spreadsheet
+  if (sheet && Array.isArray(sheet.rows)) {
+    sheet.rows.forEach((row) => {
+      if (!Array.isArray(row)) return
+      row.forEach((value) => {
+        if (value !== null && value !== undefined && value !== '') {
+          parts.push(String(value))
+        }
+      })
+    })
+  }
+  return parts.filter(Boolean).join('\n').toLowerCase()
+}
+
+/** 活动资讯对外结构：只返回公开字段，不暴露管理员 openid；列表不携带整张表格 */
+function publicArticle(doc, includeContent) {
+  if (!doc) return null
+  const item = withId(doc)
+  const content = item.content || ''
+  const contentHtml = item.contentHtml || ''
+  delete item.adminOpenid
+  item.status = item.status || 'published'
+  item.viewCount = Math.max(0, Number(item.viewCount) || 0)
+  item.isPinned = item.isPinned === true
+  item.pinTime = item.isPinned ? Math.max(0, Number(item.pinTime) || 0) : 0
+  item.content = includeContent ? content : ''
+  item.contentHtml = includeContent ? contentHtml : ''
+  if (!includeContent) delete item.spreadsheet
+  return item
+}
+
+/** 置顶优先：多篇置顶按最近置顶时间倒序，其余文章按发布时间倒序 */
+function compareArticleOrder(a, b) {
+  const aPinned = !!(a && a.isPinned === true)
+  const bPinned = !!(b && b.isPinned === true)
+  if (aPinned !== bPinned) return aPinned ? -1 : 1
+  if (aPinned) {
+    const pinDiff = (Number(b.pinTime) || 0) - (Number(a.pinTime) || 0)
+    if (pinDiff) return pinDiff
+  }
+  return (Number(b && b.createTime) || 0) - (Number(a && a.createTime) || 0)
+}
+
+/**
+ * 活动资讯列表：所有用户与游客都可读。
+ * 只查 published，置顶优先，其余按发布时间倒序；标题、摘要、正文支持关键词搜索。
+ */
+async function listArticles(event) {
+  const query = event || {}
+  const pageIndex = Math.max(0, Math.floor(num(query.pageIndex, 0)))
+  const pageSize = limitRange(Math.floor(num(query.pageSize, ARTICLE_PAGE_SIZE)), 1, ARTICLE_PAGE_MAX)
+  const start = pageIndex * pageSize
+  const keyword = text(query.keyword, 60).toLowerCase()
+  const res = await articles.where({ status: 'published' }).limit(ARTICLE_QUERY_LIMIT).get()
+  const rows = (res.data || [])
+    .filter((doc) => {
+      if (!keyword) return true
+      return articleSearchText(doc).indexOf(keyword) > -1
+    })
+    .sort(compareArticleOrder)
+  const total = rows.length
+  const list = rows.slice(start, start + pageSize).map((doc) => publicArticle(doc, false))
+  await attachCoverUrls(list)
+  return {
+    list,
+    total,
+    hasMore: start + pageSize < total,
+  }
+}
+
+/** 活动资讯详情：浏览数只在明确传 countView 时递增，列表进入只读一次 */
+async function articleDetail(event) {
+  const id = String((event && event.id) || '')
+  if (!id) return null
+  const countView = !!(event && event.countView)
+  let doc = null
+  if (countView) {
+    doc = await db.runTransaction(async (transaction) => {
+      const current = await txDoc(transaction, 'articles', id)
+      if (!current || current.status !== 'published') return null
+      const nextCount = Math.max(0, Number(current.viewCount) || 0) + 1
+      await transaction.collection('articles').doc(id).update({
+        data: { viewCount: nextCount },
+      })
+      return Object.assign({}, current, { viewCount: nextCount })
+    })
+  } else {
+    try {
+      doc = (await articles.doc(id).get()).data || null
+    } catch (e) {
+      doc = null
+    }
+  }
+  if (!doc || doc.status !== 'published') return null
+  const item = publicArticle(doc, true)
+  const media = await resolveMedia(collectArticleMediaFileIDs(item))
+  const coverEntry = media[item.cover]
+  if (coverEntry && coverEntry.url) item.coverUrl = coverEntry.url
+  item.contentHtml = resolveArticleHtmlMedia(item.contentHtml, media)
+  return item
 }
 
 /**
@@ -1937,6 +2052,8 @@ const ACTIONS = {
   home,
   organizer: organizerProfile,
   updateOrganizerCover,
+  articles: listArticles,
+  articleDetail,
   list,
   detail,
   lines: listLines,

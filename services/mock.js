@@ -478,6 +478,23 @@ function publicLineStat(item) {
   }
 }
 
+/* ------------------------------- 活动资讯 ------------------------------- */
+
+function articleList() {
+  const list = getStorage(KEYS.articles, [])
+  return Array.isArray(list) ? list : []
+}
+
+function saveArticleList(list) {
+  setStorage(KEYS.articles, Array.isArray(list) ? list : [])
+}
+
+function findArticle(id) {
+  const target = String(id || '')
+  if (!target) return null
+  return articleList().filter((item) => item.id === target || item._id === target)[0] || null
+}
+
 function memberOf(user) {
   return {
     openid: user.openid,
@@ -533,6 +550,9 @@ module.exports = {
   saveLineStats,
   learnLineStat,
   publicLineStat,
+  articleList,
+  saveArticleList,
+  findArticle,
   userByUserId,
   homeOrganizerConfig,
   homeOrganizerSlots,

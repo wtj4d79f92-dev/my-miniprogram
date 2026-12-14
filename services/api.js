@@ -15,6 +15,7 @@ const { LOCATION_MAX, ADDRESS_MAX } = require('../utils/location')
 // 线路词库：发布页按标题自动填「难度 / 全程长度 / 累计爬升」用（云端以 lines 集合为准）
 const { LINE_LIBRARY } = require('../utils/lines')
 const audit = require('../utils/audit')
+const { decorateArticle } = require('../utils/article')
 // 默认昵称 / 默认头像配色：与云端 cloudfunctions/activity/lib/nickname.js 同一份口径
 const { randomNickName, avatarColorOf, isDefaultNick } = require('../utils/nickname')
 // 展示期：发布满 7 天的活动对外按「已关闭」处理（与云函数 lib/expire.js 同一口径）
@@ -39,6 +40,56 @@ function mockId(prefix) {
 
 function withDelay(data) {
   return delay(config.mockDelay).then(() => data)
+}
+
+/** 活动资讯字段清洗：与 admin 云函数的 normalizeArticleForm 保持同一套上限 */
+function mockArticleFields(form) {
+  const source = form || {}
+  return {
+    title: String(source.title || '').trim().slice(0, 60),
+    summary: String(source.summary || '').trim().slice(0, 120),
+    content: String(source.content || '').trim().slice(0, 10000),
+    contentHtml: String(source.contentHtml || '').trim().slice(0, 50000),
+    cover: String(source.cover || '').trim().slice(0, 500),
+  }
+}
+
+/** 活动资讯对外结构：不暴露管理员 openid，列表不携带整张表格 */
+function publicArticle(item, includeContent, includeSpreadsheet) {
+  if (!item) return null
+  const article = deepClone(item)
+  const content = article.content || ''
+  const contentHtml = article.contentHtml || ''
+  delete article.adminOpenid
+  article.content = includeContent ? content : ''
+  article.contentHtml = includeContent ? contentHtml : ''
+  if (!includeContent || includeSpreadsheet === false) delete article.spreadsheet
+  return decorateArticle(article)
+}
+
+/** 列表搜索：普通正文之外，也要能按表格里的城市 / 路线 / 导航地点命中 */
+function articleSearchText(item) {
+  const article = item || {}
+  const parts = [article.title, article.summary, article.content]
+  const sheet = article.spreadsheet
+  if (sheet && Array.isArray(sheet.rows)) {
+    sheet.rows.forEach((row) => {
+      if (!Array.isArray(row)) return
+      row.forEach((value) => {
+        if (value !== null && value !== undefined && value !== '') parts.push(String(value))
+      })
+    })
+  }
+  return parts.filter(Boolean).join('\n').toLowerCase()
+}
+
+/** 置顶优先：多篇置顶按最近一次置顶时间倒序，其余文章沿用各自的业务排序 */
+function comparePinnedArticles(a, b) {
+  const aPinned = !!(a && a.isPinned === true)
+  const bPinned = !!(b && b.isPinned === true)
+  if (aPinned !== bPinned) return aPinned ? -1 : 1
+  if (aPinned) return (Number(b.pinTime) || 0) - (Number(a.pinTime) || 0)
+  return 0
 }
 
 /** Mock 模式的坐标清洗：与云函数 helper 的 coord、前端 usableCoord 同一口径 */
@@ -344,6 +395,49 @@ function callAdmin(action, payload) {
 /* ------------------------------ Mock 实现 ------------------------------ */
 
 const mockApi = {
+  articles(params) {
+    const query = params || {}
+    const pageIndex = Math.max(0, Math.floor(Number(query.pageIndex) || 0))
+    const pageSize = Math.min(50, Math.max(1, Math.floor(Number(query.pageSize) || 10)))
+    const keyword = String(query.keyword || '').trim().toLowerCase()
+    let list = mock
+      .articleList()
+      .filter((item) => item.status === 'published')
+      .slice()
+      .sort(
+        (a, b) =>
+          comparePinnedArticles(a, b) ||
+          (Number(b.createTime) || 0) - (Number(a.createTime) || 0)
+      )
+    if (keyword) {
+      list = list.filter((item) => {
+        return articleSearchText(item).indexOf(keyword) > -1
+      })
+    }
+    const total = list.length
+    const start = pageIndex * pageSize
+    return withDelay({
+      list: list.slice(start, start + pageSize).map((item) => publicArticle(item, false)),
+      total,
+      hasMore: start + pageSize < total,
+    })
+  },
+
+  articleDetail(id, options) {
+    const article = mock.findArticle(id)
+    if (!article || article.status !== 'published') return withDelay(null)
+    let current = article
+    if (options && options.countView) {
+      const list = mock.articleList().map((item) => {
+        if (item.id !== article.id && item._id !== article.id) return item
+        current = Object.assign({}, item, { viewCount: Math.max(0, Number(item.viewCount) || 0) + 1 })
+        return current
+      })
+      mock.saveArticleList(list)
+    }
+    return withDelay(publicArticle(current, true))
+  },
+
   home(payload) {
     const city = (payload && payload.city) || ''
     // 首页只推荐未关闭的活动：已关闭的活动只在广场保留关闭当天
@@ -1087,6 +1181,125 @@ const mockApi = {
     return withDelay({ openid: (user && user.openid) || '', isAdmin: !!user, name: '本地调试管理员' })
   },
 
+  adminArticles(params) {
+    const user = mock.currentUser()
+    if (!user) return fail('UNAUTHORIZED', '请先登录')
+    const query = params || {}
+    const pageIndex = Math.max(0, Math.floor(Number(query.pageIndex) || 0))
+    const pageSize = Math.min(50, Math.max(1, Math.floor(Number(query.pageSize) || 20)))
+    const keyword = String(query.keyword || '').trim().toLowerCase()
+    let list = mock
+      .articleList()
+      .slice()
+      .sort(
+        (a, b) =>
+          comparePinnedArticles(a, b) ||
+          (Number(b.updateTime || b.createTime) || 0) -
+            (Number(a.updateTime || a.createTime) || 0)
+      )
+    if (keyword) {
+      list = list.filter(
+        (item) =>
+          String(item.title || '').toLowerCase().indexOf(keyword) > -1 ||
+          String(item.summary || '').toLowerCase().indexOf(keyword) > -1
+      )
+    }
+    const total = list.length
+    const start = pageIndex * pageSize
+    return withDelay({
+      list: list.slice(start, start + pageSize).map((item) => publicArticle(item, true, false)),
+      total,
+      hasMore: start + pageSize < total,
+    })
+  },
+
+  adminArticleDetail(id) {
+    const user = mock.currentUser()
+    if (!user) return fail('UNAUTHORIZED', '请先登录')
+    const article = mock.findArticle(id)
+    return withDelay(publicArticle(article, true))
+  },
+
+  adminArticleSave(payload) {
+    const user = mock.currentUser()
+    if (!user) return fail('UNAUTHORIZED', '请先登录')
+    const params = payload || {}
+    const form = mockArticleFields(params.form || {})
+    if (!form.title) return fail('INVALID_PARAM', '请填写资讯标题')
+    if (!form.content) return fail('INVALID_PARAM', '请填写资讯正文')
+    const id = String(params.id || '')
+    const now = Date.now()
+    const list = mock.articleList()
+    const index = id ? list.findIndex((item) => item.id === id || item._id === id) : -1
+    if (id && index === -1) return fail('NOT_FOUND', '资讯不存在')
+    if (index === -1) {
+      const created = Object.assign(
+        {
+          id: mockId('mock_article'),
+          status: 'published',
+          isPinned: false,
+          pinTime: 0,
+          viewCount: 0,
+          author: mock.memberOf(user),
+          adminOpenid: user.openid,
+          createTime: now,
+          updateTime: now,
+        },
+        form
+      )
+      created._id = created.id
+      list.unshift(created)
+      mock.saveArticleList(list)
+      return withDelay(publicArticle(created, true))
+    }
+    const updated = Object.assign({}, list[index], form, {
+      updateTime: now,
+      status: 'published',
+    })
+    list[index] = updated
+    mock.saveArticleList(list)
+    return withDelay(publicArticle(updated, true))
+  },
+
+  adminArticlePin(id, pinned) {
+    const user = mock.currentUser()
+    if (!user) return fail('UNAUTHORIZED', '请先登录')
+    const target = String(id || '')
+    if (!target) return fail('INVALID_PARAM', '请选择要操作的资讯')
+    const list = mock.articleList()
+    const index = list.findIndex((item) => item.id === target || item._id === target)
+    if (index === -1) return fail('NOT_FOUND', '资讯不存在')
+    const current = list[index]
+    const nextPinned = pinned === true
+    const pinTime = nextPinned
+      ? current.isPinned === true && Number(current.pinTime) > 0
+        ? Number(current.pinTime)
+        : Date.now()
+      : 0
+    const updated = Object.assign({}, current, { isPinned: nextPinned, pinTime })
+    list[index] = updated
+    mock.saveArticleList(list)
+    return withDelay(publicArticle(updated, true))
+  },
+
+  adminArticleDelete(id) {
+    const user = mock.currentUser()
+    if (!user) return fail('UNAUTHORIZED', '请先登录')
+    const target = String(id || '')
+    if (!target) return fail('INVALID_PARAM', '请选择要删除的资讯')
+    const list = mock.articleList()
+    const next = list.filter((item) => item.id !== target && item._id !== target)
+    if (next.length === list.length) return fail('NOT_FOUND', '资讯不存在')
+    mock.saveArticleList(next)
+    return withDelay({ id: target, removed: true })
+  },
+
+  adminArticleImport() {
+    const user = mock.currentUser()
+    if (!user) return fail('UNAUTHORIZED', '请先登录')
+    return fail('MOCK_UNSUPPORTED', '本地调试模式不支持抓取公众号，请部署云函数后使用')
+  },
+
   adminHomeOrganizers() {
     const user = mock.currentUser()
     if (!user) return fail('UNAUTHORIZED', '请先登录')
@@ -1236,6 +1449,14 @@ const mockApi = {
 /* ---------------------------- 云开发实现（M5） ---------------------------- */
 
 const cloudApi = {
+  articles(params) {
+    return callCloud('articles', params)
+  },
+
+  articleDetail(id, options) {
+    return callCloud('articleDetail', { id, countView: !!(options && options.countView) })
+  },
+
   home(payload) {
     return callCloud('home', payload)
   },
@@ -1359,6 +1580,24 @@ const cloudApi = {
   },
   adminWhoami() {
     return callAdmin('whoami', {})
+  },
+  adminArticles(params) {
+    return callAdmin('articles', params)
+  },
+  adminArticleDetail(id) {
+    return callAdmin('articleDetail', { id })
+  },
+  adminArticleSave(payload) {
+    return callAdmin('articleSave', payload)
+  },
+  adminArticlePin(id, pinned) {
+    return callAdmin('articlePin', { id, pinned: pinned === true })
+  },
+  adminArticleDelete(id) {
+    return callAdmin('articleDelete', { id })
+  },
+  adminArticleImport(url) {
+    return callAdmin('articleImport', { url })
   },
   adminHomeOrganizers() {
     return callAdmin('organizers', {})

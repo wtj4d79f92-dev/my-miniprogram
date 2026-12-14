@@ -13,7 +13,7 @@ const privacyUpdateBehavior = require('../../../behaviors/privacy-update-behavio
 const ui = require('../../../utils/ui')
 const config = require('../../../services/config')
 const { parsePickedPlace, placeNameOf, LOCATION_MAX } = require('../../../utils/location')
-const { matchCity } = require('../../../utils/cities')
+const { matchCity, singleCityKey } = require('../../../utils/cities')
 // 标题 → 线路强度：命中词库（官方线路表）或用户沉淀的中心词后自动填难度、全程长度、累计爬升
 const { matchLine, matchStat } = require('../../../utils/line-match')
 const { LINE_LIBRARY, LINE_LIBRARY_VERSION } = require('../../../utils/lines')
@@ -114,8 +114,8 @@ Page({
       difficulty: 3,
       distance: '',
       elevationGain: '',
-      // 费用方式必须由发起人主动选择：'aa' / 'nonAA'（空串 = 尚未选择）
-      feeMode: '',
+      // 新建活动默认 AA 制；编辑已有活动时由 loadActivity 恢复原选择
+      feeMode: 'aa',
       // 非 AA 制只填一段文字说明，平台不收取任何资金，因此不收集金额
       feeNote: '',
       maxPeople: 10,
@@ -150,8 +150,32 @@ Page({
     if (editId) {
       this.setData({ editId, pageTitle: '编辑活动', submitText: '重新提交审核' })
       this.loadActivity(editId)
+    } else {
+      // 集合地点默认带入当前城市；编辑活动不能覆盖原有地点
+      this.prefillCurrentCity(app.globalData.city)
     }
     this.loadLineSources(!!editId)
+  },
+
+  /**
+   * 新建活动的集合地点默认带上当前城市。
+   * 只使用 App 已有的城市状态：当前基础配置没有声明模糊定位所需权限，
+   * 发布页不能在进入时直接调用定位。城市未知时保留空白，交给用户手动填写或地图选点。
+   */
+  prefillCurrentCity(city) {
+    return this.applyCityPrefill(singleCityKey(city))
+  },
+
+  applyCityPrefill(city) {
+    const value = String(city || '').trim()
+    if (!value || this.data.editId || String(this.data.form.location || '').trim() || this._unloaded) {
+      return ''
+    }
+    const location = value.slice(0, LOCATION_MAX)
+    this.setData({ 'form.location': location })
+    this.updateCityTip()
+    this.clearError('location')
+    return location
   },
 
   /**
@@ -519,6 +543,7 @@ Page({
       title: isStart ? '选择集合时间' : '选择返程时间',
       minTs: isStart ? Date.now() : form.startTime,
       withTime: true,
+      defaultTime: isStart ? '' : '18:00',
       minTimeMessage: isStart ? '集合时间必须晚于当前时间' : '返程时间不能早于集合时间',
       minTimeInclusive: !isStart,
     })

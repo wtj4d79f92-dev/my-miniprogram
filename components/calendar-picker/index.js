@@ -39,7 +39,7 @@ Component({
     /**
      * 打开日历
      * @param {number} ts 当前编辑字段的值
-     * @param {object} options { title, minTs }
+     * @param {object} options { title, minTs, defaultTime }
      */
     open(ts, options) {
       const opts = options || {}
@@ -50,6 +50,7 @@ Component({
       const source = new Date(ts || base)
       this._minTs = minTs
       this._timeTouched = false
+      this._defaultTime = opts.defaultTime || ''
       this.setData({
         visible: true,
         title: opts.title || '选择日期',
@@ -121,7 +122,7 @@ Component({
       if (e.currentTarget.dataset.disabled) return
       const changed = ts !== this.data.selectedTs
       const patch = { selectedTs: ts }
-      if (changed && !this._timeTouched) patch.timeValue = defaultTimeForDate(ts)
+      if (changed && !this._timeTouched) patch.timeValue = this._defaultTime || defaultTimeForDate(ts)
       this.setData(patch)
       this.build()
     },

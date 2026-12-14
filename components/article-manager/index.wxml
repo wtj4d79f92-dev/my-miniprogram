@@ -1,0 +1,147 @@
+<view wx:if="{{show}}" class="article-manager-layer">
+  <view class="article-manager-mask" bindtap="close"></view>
+  <view class="article-manager" catchtap="stop">
+    <view class="manager-head">
+      <view>
+        <text class="manager-kicker">CONTENT CENTER</text>
+        <text class="manager-title">{{showEditor ? (editingId ? '编辑资讯' : '发布资讯') : '活动资讯管理'}}</text>
+      </view>
+      <text wx:if="{{showEditor}}" class="manager-close" bindtap="closeEditor">✕</text>
+      <text wx:else class="manager-close" bindtap="close">✕</text>
+    </view>
+
+    <scroll-view wx:if="{{!showEditor}}" class="manager-scroll" scroll-y>
+      <view class="manager-toolbar">
+        <view>
+          <text class="manager-count">{{total}}</text>
+          <text class="manager-count-label"> 篇已发布</text>
+        </view>
+        <view class="manager-primary" bindtap="openEditor" hover-class="btn-press" hover-start-time="0" hover-stay-time="80">
+          <text>＋ 发布资讯</text>
+        </view>
+      </view>
+
+      <view wx:for="{{list}}" wx:key="id" class="manager-item {{item.isPinned ? 'is-pinned' : ''}}">
+        <image wx:if="{{item.coverUrl || item.cover}}" class="manager-cover" src="{{item.coverUrl || item.cover}}" mode="aspectFill"></image>
+        <view wx:else class="manager-cover manager-cover-empty"><text>文</text></view>
+        <view class="manager-item-main">
+          <view class="manager-item-title-row">
+            <text wx:if="{{item.isPinned}}" class="manager-pin-badge">置顶</text>
+            <text class="manager-item-title">{{item.title}}</text>
+          </view>
+          <text class="manager-item-meta">{{item.authorName}} · {{item.viewCount}} 阅读</text>
+          <text wx:if="{{item.summary}}" class="manager-item-summary">{{item.summary}}</text>
+        </view>
+        <view class="manager-item-actions">
+          <view
+            class="manager-action pin {{item.isPinned ? 'active' : ''}} {{pinningId === item.id ? 'disabled' : ''}}"
+            data-id="{{item.id}}"
+            bindtap="togglePin"
+          >{{item.isPinned ? '取消置顶' : '置顶'}}</view>
+          <view class="manager-action edit" data-id="{{item.id}}" bindtap="openEditor">编辑</view>
+          <view class="manager-action delete" data-id="{{item.id}}" bindtap="removeArticle">删除</view>
+        </view>
+      </view>
+
+      <view wx:if="{{loading}}" class="manager-empty">正在加载…</view>
+      <view wx:elif="{{!list.length}}" class="manager-empty">
+        <text class="manager-empty-mark">＋</text>
+        <text>还没有活动资讯，发布第一篇吧</text>
+      </view>
+      <view class="manager-bottom-space"></view>
+    </scroll-view>
+
+    <scroll-view wx:else class="manager-scroll editor-scroll" scroll-y>
+      <view class="editor-card">
+        <view class="editor-cover" bindtap="chooseCover">
+          <image wx:if="{{coverSrc}}" class="editor-cover-image" src="{{coverSrc}}" mode="aspectFill"></image>
+          <view wx:else class="editor-cover-empty">
+            <text class="editor-cover-plus">＋</text>
+            <text>{{coverUploading ? '上传中…' : '添加封面（选填）'}}</text>
+          </view>
+          <view wx:if="{{coverSrc}}" class="editor-cover-remove" catchtap="removeCover">✕</view>
+        </view>
+
+        <view class="editor-field">
+          <view class="editor-label-row">
+            <text class="editor-label">资讯标题 <text class="editor-required">*</text></text>
+            <text class="editor-counter">{{titleCount}}/60</text>
+          </view>
+          <input
+            class="editor-input"
+            value="{{form.title}}"
+            maxlength="60"
+            placeholder="清晰、具体地概括文章主题"
+            bindinput="onTitleInput"
+          />
+        </view>
+
+        <view class="editor-field">
+          <view class="editor-label-row">
+            <text class="editor-label">摘要</text>
+            <text class="editor-counter">{{summaryCount}}/120</text>
+          </view>
+          <textarea
+            class="editor-summary"
+            value="{{form.summary}}"
+            maxlength="120"
+            placeholder="列表卡片展示的一段简介（选填）"
+            bindinput="onSummaryInput"
+          />
+        </view>
+
+        <view class="editor-field">
+          <view class="editor-label-row">
+            <text class="editor-label">正文 <text class="editor-required">*</text></text>
+            <text class="editor-counter">{{contentCount}}/10000</text>
+          </view>
+          <view class="editor-content-toolbar">
+            <view class="editor-content-actions">
+              <view
+                class="editor-image-action {{imageUploading ? 'disabled' : ''}}"
+                bindtap="chooseContentImage"
+                hover-class="btn-press"
+                hover-start-time="0"
+                hover-stay-time="80"
+              >
+                <text>{{imageUploading ? '上传中…' : '＋ 插入图片'}}</text>
+              </view>
+              <view
+                class="editor-image-action editor-import-action {{articleImporting ? 'disabled' : ''}}"
+                bindtap="importWechatArticle"
+                hover-class="btn-press"
+                hover-start-time="0"
+                hover-stay-time="80"
+              >
+                <text>{{articleImporting ? '导入中…' : '导入公众号文章'}}</text>
+              </view>
+            </view>
+            <text class="editor-image-tip">复制文章链接，再点上方按钮导入图文</text>
+          </view>
+          <editor
+            id="article-editor"
+            class="editor-rich"
+            placeholder="填写活动指南、路线介绍、安全提醒等正文内容"
+            show-img-size="{{true}}"
+            show-img-toolbar="{{true}}"
+            show-img-resize="{{true}}"
+            bindready="onEditorReady"
+            bindinput="onEditorInput"
+          ></editor>
+        </view>
+      </view>
+      <view class="manager-bottom-space"></view>
+    </scroll-view>
+
+    <view wx:if="{{showEditor}}" class="editor-actions">
+      <view class="manager-secondary" bindtap="closeEditor">取消</view>
+      <view
+        class="manager-primary editor-submit {{submitting ? 'disabled' : ''}}"
+        bindtap="save"
+        hover-class="btn-press"
+        hover-start-time="0"
+        hover-stay-time="80"
+      >{{submitting ? '保存中…' : (editingId ? '保存修改' : '立即发布')}}</view>
+    </view>
+  </view>
+</view>

@@ -7,6 +7,8 @@
 //   2. 数据库 admins 集合（每行一个 { openid, name }）——日常增删审核人只改这里
 // 小程序端的入口显隐只影响体验，真正的权限判断全部在这里用云函数上下文的 OPENID 完成。
 const cloud = require('wx-server-sdk')
+const http = require('http')
+const https = require('https')
 
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV })
 
@@ -16,10 +18,22 @@ const _ = db.command
 const { chinaWeekdayOf, fail, text, num, limitRange, withId } = require('./lib/helper')
 const { PENDING, APPROVED, REJECTED, approvedWhere, auditStatusOf } = require('./lib/audit')
 const { collectFileIDs, resolveMedia } = require('./lib/media')
+const {
+  collectArticleMediaFileIDs,
+  resolveArticleHtmlMedia,
+} = require('./lib/article-media')
+const {
+  parseWechatArticleHtml,
+  normalizeWechatArticleUrl,
+  replaceImportedArticleImageSources,
+  mapWithConcurrency,
+  isAllowedWechatImageUrl,
+} = require('./lib/article-import')
 // 线路词库：linesImport 把内置词库整份写进 lines 集合，见 scripts/extract-lines.js
 const { LINE_LIBRARY, LINE_LIBRARY_VERSION } = require('./lib/lines')
 
 const activities = db.collection('activities')
+const articles = db.collection('articles')
 const auditLogs = db.collection('activity_audits')
 const admins = db.collection('admins')
 const users = db.collection('users')
@@ -37,6 +51,18 @@ const USER_ID_MAX = 20
 /** 线路词库写库并发度：几百条小记录分批写，避免一次 set 太多把云函数拖超时 */
 const LINE_IMPORT_BATCH = 20
 const MIGRATE_BATCH = 100
+const ARTICLE_PAGE_SIZE = 20
+const ARTICLE_PAGE_MAX = 50
+const ARTICLE_QUERY_LIMIT = 500
+const ARTICLE_TITLE_MAX = 60
+const ARTICLE_SUMMARY_MAX = 120
+const ARTICLE_CONTENT_MAX = 10000
+const ARTICLE_CONTENT_HTML_MAX = 50000
+const ARTICLE_COVER_MAX = 500
+const ARTICLE_IMPORT_MAX_IMAGES = 30
+const ARTICLE_IMPORT_TEXT_BYTES = 8 * 1024 * 1024
+const ARTICLE_IMPORT_IMAGE_BYTES = 12 * 1024 * 1024
+const ARTICLE_IMPORT_TIMEOUT_MS = 15000
 
 /** 管理端列表只展示审核需要的字段：joinedPeople 这类大数组不带出来，避免响应体过大 */
 const LIST_FIELDS = {
@@ -101,6 +127,320 @@ async function findAdmin(openid) {
 
 function adminName(admin) {
   return text((admin && admin.name) || '', 30) || '审核管理员'
+}
+
+function articleAuthor(admin) {
+  const name = adminName(admin)
+  return {
+    nickName: name,
+    avatarColor: '#00B578',
+    avatarUrl: '',
+    avatarText: name.slice(0, 1),
+  }
+}
+
+function requestBuffer(url, maxBytes, redirectCount) {
+  const target = String(url || '')
+  const redirects = Number(redirectCount) || 0
+  return new Promise((resolve, reject) => {
+    let parsed
+    try {
+      parsed = new URL(target)
+    } catch (e) {
+      reject(new Error('图片或文章地址无效'))
+      return
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      reject(new Error('仅支持 http / https 地址'))
+      return
+    }
+    const client = parsed.protocol === 'http:' ? http : https
+    const req = client.get(
+      target,
+      {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 MicroMessenger',
+          Accept: '*/*',
+          'Accept-Encoding': 'identity',
+          Referer: 'https://mp.weixin.qq.com/',
+        },
+      },
+      (res) => {
+        const status = Number(res.statusCode) || 0
+        if (status >= 300 && status < 400 && res.headers.location) {
+          res.resume()
+          if (redirects >= 5) {
+            reject(new Error('文章跳转次数过多'))
+            return
+          }
+          resolve(
+            requestBuffer(
+              new URL(res.headers.location, target).toString(),
+              maxBytes,
+              redirects + 1
+            )
+          )
+          return
+        }
+        if (status < 200 || status >= 300) {
+          res.resume()
+          reject(new Error(`文章或图片请求失败（${status || '网络异常'}）`))
+          return
+        }
+        const chunks = []
+        let size = 0
+        res.on('data', (chunk) => {
+          size += chunk.length
+          if (size > maxBytes) {
+            req.destroy(new Error('公众号内容过大，无法导入'))
+            return
+          }
+          chunks.push(chunk)
+        })
+        res.on('end', () => {
+          resolve({
+            buffer: Buffer.concat(chunks),
+            contentType: String(res.headers['content-type'] || ''),
+            finalUrl: target,
+          })
+        })
+      }
+    )
+    req.setTimeout(ARTICLE_IMPORT_TIMEOUT_MS, () => {
+      req.destroy(new Error('公众号读取超时，请稍后重试'))
+    })
+    req.on('error', reject)
+  })
+}
+
+function importedImageExtension(contentType, url) {
+  const type = String(contentType || '').toLowerCase()
+  if (type.indexOf('png') > -1) return 'png'
+  if (type.indexOf('webp') > -1) return 'webp'
+  if (type.indexOf('gif') > -1) return 'gif'
+  let pathname = ''
+  try {
+    pathname = new URL(url).pathname
+  } catch (e) {
+    pathname = ''
+  }
+  const ext = (pathname.match(/\.([a-zA-Z0-9]+)$/) || [])[1]
+  return ext && ['jpg', 'jpeg', 'png', 'webp', 'gif'].indexOf(ext.toLowerCase()) > -1
+    ? ext.toLowerCase()
+    : 'jpg'
+}
+
+async function storeImportedImages(imageUrls) {
+  const source = (imageUrls || []).slice(0, ARTICLE_IMPORT_MAX_IMAGES)
+  const urlToFileID = {}
+  const stored = await mapWithConcurrency(source, 4, async (imageUrl, index) => {
+    if (!isAllowedWechatImageUrl(imageUrl)) return ''
+    try {
+      const image = await requestBuffer(imageUrl, ARTICLE_IMPORT_IMAGE_BYTES, 0)
+      if (!image.buffer.length) return ''
+      const ext = importedImageExtension(image.contentType, image.finalUrl)
+      const uploaded = await cloud.uploadFile({
+        cloudPath: `articles/imported/${Date.now()}-${index}-${Math.floor(
+          Math.random() * 100000
+        )}.${ext}`,
+        fileContent: image.buffer,
+      })
+      if (uploaded && uploaded.fileID) {
+        urlToFileID[imageUrl] = uploaded.fileID
+        return uploaded.fileID
+      }
+    } catch (e) {
+      console.warn('[admin] 公众号正文图片转存失败，已保留原图地址', imageUrl, e)
+    }
+    return ''
+  })
+  return { urlToFileID, imageCount: stored.filter(Boolean).length }
+}
+
+async function articleImport(event) {
+  const url = normalizeWechatArticleUrl(event && event.url)
+  if (!url) return fail('INVALID_PARAM', '请复制有效的公众号文章链接')
+  let page
+  try {
+    page = await requestBuffer(url, ARTICLE_IMPORT_TEXT_BYTES, 0)
+  } catch (e) {
+    return fail('IMPORT_FAILED', (e && e.message) || '公众号文章读取失败')
+  }
+  const parsed = parseWechatArticleHtml(page.buffer.toString('utf8'), url)
+  if (!parsed.contentHtml) return fail('IMPORT_FAILED', '没有读取到公众号正文')
+  const stored = await storeImportedImages(parsed.imageUrls)
+  const contentHtml = replaceImportedArticleImageSources(
+    parsed.contentHtml,
+    stored.urlToFileID
+  ).slice(0, ARTICLE_CONTENT_HTML_MAX)
+  const media = await resolveMedia(
+    Object.keys(stored.urlToFileID).map((key) => stored.urlToFileID[key])
+  )
+  return {
+    sourceUrl: url,
+    title: parsed.title || '公众号文章',
+    summary: parsed.summary || '',
+    contentHtml: resolveArticleHtmlMedia(contentHtml, media),
+    media,
+    imageCount: stored.imageCount,
+    skippedImageCount: Math.max(0, parsed.imageUrls.length - stored.imageCount),
+  }
+}
+
+function normalizeArticleForm(form) {
+  const source = form || {}
+  return {
+    title: text(source.title, ARTICLE_TITLE_MAX),
+    summary: text(source.summary, ARTICLE_SUMMARY_MAX),
+    content: text(source.content, ARTICLE_CONTENT_MAX),
+    contentHtml: text(source.contentHtml, ARTICLE_CONTENT_HTML_MAX),
+    cover: text(source.cover, ARTICLE_COVER_MAX),
+  }
+}
+
+function publicAdminArticle(doc, includeSpreadsheet) {
+  if (!doc) return null
+  const item = withId(doc)
+  delete item.adminOpenid
+  item.viewCount = Math.max(0, Number(item.viewCount) || 0)
+  item.isPinned = item.isPinned === true
+  item.pinTime = item.isPinned ? Math.max(0, Number(item.pinTime) || 0) : 0
+  if (includeSpreadsheet === false) delete item.spreadsheet
+  return item
+}
+
+/** 置顶优先：多篇置顶按最近置顶时间倒序，普通文章继续按更新时间倒序 */
+function compareAdminArticleOrder(a, b) {
+  const aPinned = !!(a && a.isPinned === true)
+  const bPinned = !!(b && b.isPinned === true)
+  if (aPinned !== bPinned) return aPinned ? -1 : 1
+  if (aPinned) {
+    const pinDiff = (Number(b.pinTime) || 0) - (Number(a.pinTime) || 0)
+    if (pinDiff) return pinDiff
+  }
+  const aTime = Number(a && (a.updateTime || a.createTime)) || 0
+  const bTime = Number(b && (b.updateTime || b.createTime)) || 0
+  return bTime - aTime
+}
+
+async function listArticles(event) {
+  const query = event || {}
+  const pageIndex = Math.max(0, Math.floor(num(query.pageIndex, 0)))
+  const pageSize = limitRange(Math.floor(num(query.pageSize, ARTICLE_PAGE_SIZE)), 1, ARTICLE_PAGE_MAX)
+  const start = pageIndex * pageSize
+  const keyword = text(query.keyword, 60).toLowerCase()
+  const res = await articles.orderBy('updateTime', 'desc').limit(ARTICLE_QUERY_LIMIT).get()
+  const matched = (res.data || [])
+    .filter((doc) => {
+      if (!keyword) return true
+      const content = [doc.title, doc.summary].filter(Boolean).join('\n').toLowerCase()
+      return content.indexOf(keyword) > -1
+    })
+    .sort(compareAdminArticleOrder)
+  const pageRows = matched.slice(start, start + pageSize)
+  return {
+    list: pageRows.map((doc) => publicAdminArticle(doc, false)),
+    total: matched.length,
+    hasMore: start + pageSize < matched.length,
+    media: await resolveMedia(collectFileIDs(pageRows)),
+  }
+}
+
+async function articleDetail(event) {
+  const id = text(event && event.id, 64)
+  if (!id) return fail('INVALID_PARAM', '缺少资讯 id')
+  try {
+    const res = await articles.doc(id).get()
+    const item = publicAdminArticle(res.data, true)
+    if (item) {
+      const media = await resolveMedia(collectArticleMediaFileIDs(res.data))
+      item.media = media
+      item.contentHtml = resolveArticleHtmlMedia(item.contentHtml, media)
+    }
+    return item || fail('NOT_FOUND', '资讯不存在')
+  } catch (e) {
+    return fail('NOT_FOUND', '资讯不存在')
+  }
+}
+
+async function articleSave(event, openid, admin) {
+  const id = text(event && event.id, 64)
+  const form = normalizeArticleForm(event && event.form)
+  if (!form.title) return fail('INVALID_PARAM', '请填写资讯标题')
+  if (!form.content) return fail('INVALID_PARAM', '请填写资讯正文')
+  const now = Date.now()
+  const fields = Object.assign({}, form, {
+    status: 'published',
+    updateTime: now,
+    adminOpenid: openid || '',
+  })
+  let saved = null
+  if (id) {
+    let existing = null
+    try {
+      existing = (await articles.doc(id).get()).data || null
+    } catch (e) {
+      return fail('NOT_FOUND', '资讯不存在')
+    }
+    await articles.doc(id).update({
+      data: Object.assign(fields, {
+        createTime: existing.createTime || now,
+        viewCount: Math.max(0, Number(existing.viewCount) || 0),
+        author: articleAuthor(admin),
+      }),
+    })
+    saved = (await articles.doc(id).get()).data
+  } else {
+    const created = Object.assign(
+      {
+        createTime: now,
+        isPinned: false,
+        pinTime: 0,
+        viewCount: 0,
+        author: articleAuthor(admin),
+      },
+      fields
+    )
+    const res = await articles.add({ data: created })
+    saved = Object.assign({ _id: res._id }, created)
+  }
+  return publicAdminArticle(saved)
+}
+
+async function articlePin(event) {
+  const id = text(event && event.id, 64)
+  if (!id) return fail('INVALID_PARAM', '请选择要操作的资讯')
+  let existing = null
+  try {
+    existing = (await articles.doc(id).get()).data || null
+  } catch (e) {
+    return fail('NOT_FOUND', '资讯不存在')
+  }
+  if (!existing) return fail('NOT_FOUND', '资讯不存在')
+  const pinned = !!(event && event.pinned === true)
+  const pinTime = pinned
+    ? existing.isPinned === true && Number(existing.pinTime) > 0
+      ? Number(existing.pinTime)
+      : Date.now()
+    : 0
+  await articles.doc(id).update({
+    data: { isPinned: pinned, pinTime },
+  })
+  const saved = (await articles.doc(id).get()).data
+  return publicAdminArticle(saved)
+}
+
+async function articleDelete(event) {
+  const id = text(event && event.id, 64)
+  if (!id) return fail('INVALID_PARAM', '请选择要删除的资讯')
+  try {
+    await articles.doc(id).get()
+  } catch (e) {
+    return fail('NOT_FOUND', '资讯不存在')
+  }
+  await articles.doc(id).remove()
+  return { id, removed: true }
 }
 
 /**
@@ -567,6 +907,12 @@ async function linesImport(event, openid, admin) {
 /** whoami 之外的 action 全部要求审核人身份 */
 const ACTIONS = {
   whoami,
+  articles: listArticles,
+  articleDetail,
+  articleSave,
+  articlePin,
+  articleDelete,
+  articleImport,
   organizers: organizerSlots,
   saveOrganizers,
   list,

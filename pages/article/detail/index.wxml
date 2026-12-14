@@ -1,0 +1,101 @@
+<view class="page article-detail-page">
+  <navigation-bar
+    title="活动资讯"
+    color="#2D3748"
+    background="#BFAF92"
+    backFallback="/pages/article/index"
+  ></navigation-bar>
+
+  <scroll-view
+    class="page-scroll"
+    scroll-y
+    scroll-top="{{pageScrollTop}}"
+    scroll-into-view="article-detail-top"
+  >
+    <view id="article-detail-top"></view>
+    <view wx:if="{{loading}}" class="article-detail-loading">
+      <view class="article-detail-skeleton title"></view>
+      <view class="article-detail-skeleton line"></view>
+      <view class="article-detail-skeleton line short"></view>
+    </view>
+
+    <view wx:elif="{{article}}" class="article-detail-body">
+      <view class="article-detail-content card">
+        <text class="article-detail-kicker">ACTIVITY JOURNAL</text>
+        <text class="article-detail-title">{{article.title}}</text>
+        <text wx:if="{{article.summary}}" class="article-detail-summary">{{article.summary}}</text>
+        <view class="article-detail-meta">
+          <text>{{article.authorName}}</text>
+          <text class="meta-dot">·</text>
+          <text>{{article.timeText}}</text>
+          <text class="meta-views">{{article.viewCount}} 阅读</text>
+        </view>
+        <view class="article-detail-divider"></view>
+        <view wx:if="{{article.spreadsheet}}" class="route-sheet">
+          <view class="route-sheet-tip">
+            <text>共 {{article.spreadsheet.rowCount}} 条路线</text>
+            <text>左右滑动查看完整表格</text>
+          </view>
+          <scroll-view
+            class="route-sheet-scroll"
+            scroll-x
+            scroll-left="{{spreadsheetScrollLeft}}"
+            scroll-into-view="route-sheet-start"
+            enhanced="{{true}}"
+            show-scrollbar="{{false}}"
+          >
+            <view class="route-sheet-table" style="width: {{article.spreadsheet.totalWidth}}rpx;">
+              <view class="route-sheet-row route-sheet-header">
+                <view
+                  wx:for="{{article.spreadsheet.columns}}"
+                  wx:key="key"
+                  class="route-sheet-cell route-sheet-header-cell {{index === article.spreadsheet.columns.length - 1 ? 'is-last-header' : ''}}"
+                  style="width: {{item.width}}rpx;"
+                  id="{{index === 0 ? 'route-sheet-start' : ''}}"
+                >
+                  <text>{{item.title}}</text>
+                </view>
+              </view>
+              <view
+                wx:for="{{article.spreadsheet.rows}}"
+                wx:key="id"
+                class="route-sheet-row route-sheet-data-row"
+              >
+                <view
+                  wx:for="{{item.cells}}"
+                  wx:for-item="cell"
+                  wx:key="key"
+                  class="route-sheet-cell {{cell.url ? 'is-link' : ''}}"
+                  style="width: {{cell.width}}rpx;"
+                  data-url="{{cell.url}}"
+                  bindtap="onSpreadsheetCellTap"
+                >
+                  <text selectable="{{true}}">{{cell.text}}</text>
+                </view>
+              </view>
+            </view>
+          </scroll-view>
+        </view>
+        <block wx:else>
+          <rich-text
+            wx:if="{{article.contentHtml}}"
+            class="article-detail-rich"
+            nodes="{{article.contentHtml}}"
+          ></rich-text>
+          <text wx:else class="article-detail-text" selectable="{{true}}">{{article.content}}</text>
+        </block>
+        <view class="article-detail-end">
+          <view class="article-detail-end-line"></view>
+          <text>旷行吖 · 活动资讯</text>
+          <view class="article-detail-end-line"></view>
+        </view>
+      </view>
+    </view>
+
+    <view wx:else class="article-detail-missing">
+      <text class="missing-mark">◫</text>
+      <text class="missing-title">资讯不存在或已下架</text>
+      <view class="btn-primary missing-btn" bindtap="retry">重新加载</view>
+    </view>
+  </scroll-view>
+</view>

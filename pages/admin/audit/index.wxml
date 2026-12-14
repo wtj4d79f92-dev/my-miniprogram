@@ -135,6 +135,13 @@
           </view>
           <text class="organizer-config-arrow">›</text>
         </view>
+        <view class="organizer-config-entry" bindtap="openArticleManager" hover-class="row-press" hover-start-time="0" hover-stay-time="80">
+          <view>
+            <text class="organizer-config-title">活动资讯管理</text>
+            <text class="organizer-config-desc">仅管理员可发布、编辑和删除，用户只读</text>
+          </view>
+          <text class="organizer-config-arrow">›</text>
+        </view>
         <view class="bottom-space"></view>
       </view>
     </scroll-view>
@@ -352,4 +359,5 @@
     </view>
   </view>
   <privacy-update-modal id="privacy-update-modal" bindagree="onPrivacyUpdateAgree" bindclose="onPrivacyUpdateClose"></privacy-update-modal>
+  <article-manager id="article-manager"></article-manager>
 </view>

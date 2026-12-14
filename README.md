@@ -19,6 +19,8 @@ app.js / app.json / app.wxss      全局入口、路由与 tabBar、主题变量
 pages/
   home/home                       首页：定位、横幅、活动主办方坑位、热门 / 最新、分享给好友 / 朋友圈
   square/index                    活动广场：主办方活动列表、活动类型 / 城市 / 星期 / 具体日期 / 排序 / 搜索 / 分页
+  article/index                   活动资讯：官方文章列表、搜索、分页（所有用户只读）
+  article/detail/index            活动资讯详情：封面、摘要、正文、阅读数、分享
   activity/detail/index           活动详情：报名退出、发起人修改 / 关闭 / 打开活动、协议、活动二维码、分享、海报
   activity/publish/index          发布活动：表单校验、自研日历、地图选点、类型联动、二维码 OCR 自动填标题 / 时间 / 强度 / 介绍
   organizer/home/index            主办方主页：顶部头像昵称，下方复用广场活动卡片展示该主办方活动
@@ -26,8 +28,8 @@ pages/
   user/activity-list/index        我的活动：我参与的 / 我发布的（修改、关闭、打开）
   feedback/index                  意见反馈
   admin/audit/index               活动审核台：待审 / 已通过 / 已驳回 / 全部、详情预览、通过 / 驳回、首页主办方坑位配置
-components/                       活动卡片、头像、登录页、城市选择、日历、协议弹窗、海报、空态
-custom-tab-bar/                   自定义底部导航（首页 / 广场 / 我的）
+components/                       活动卡片、资讯管理、头像、登录页、城市选择、日历、协议弹窗、海报、空态
+custom-tab-bar/                   自定义底部导航（首页 / 广场 / 资讯 / 我的）
 behaviors/login-behavior.js       登录守卫：全屏登录页 → 登录成功 → 继续原操作
 services/
   config.js                       数据层开关（useMock / useCloud、云环境、地图 key）
@@ -57,7 +59,7 @@ scripts/seed/lines.json           线路词库的「控制台导入」文件（J
 `services/config.js` 中 `useMock` 控制数据来源：
 
 - `useMock: true`（演示模式）：数据由 `services/mock.js` 生成，操作结果写入本地缓存，缓存键与 PRD 5.3 一致（`aa_selected_city`、`square_pending_type`、`my_user`、`my_user_counter`、`my_published`、`my_joined`、`my_feedback`），另加 `mock_join_map`、`mock_status_map`、`mock_audit_map`、`mock_comment_map`、`mock_notifications`、`mock_line_stats`、`mock_home_organizers` 等运行期缓存键，用于记录报名成员、关闭状态与关闭时间、本地审核结果、活动留言、站内通知、线路强度沉淀，以及首页主办方的主账号和关联账号。首页另有一份列表快照 `aa_home_cache`、发布页另有一份沉淀快照 `aa_line_stats`（见「标题自动匹配线路」），两种模式共用。
-- `useMock: false`：走云开发，客户端调用 `activity` 云函数，action 与 PRD 8.6 一致（`home / list / detail / lines / lineStats / create / update / join / quit / toggle / mine / user / login / updateUser / qrcode / ocrQr / feedback / report / comments / comment / commentRemove / notifications / notificationUnread / notificationRead / notificationReadAll / deleteAccount`），审核相关调用走独立的 `admin` 云函数。
+- `useMock: false`：走云开发，客户端调用 `activity` 云函数，action 与 PRD 8.6 一致（`home / list / detail / articles / articleDetail / lines / lineStats / create / update / join / quit / toggle / mine / user / login / updateUser / qrcode / ocrQr / feedback / report / comments / comment / commentRemove / notifications / notificationUnread / notificationRead / notificationReadAll / deleteAccount`），审核与活动资讯管理相关调用走独立的 `admin` 云函数。
 
 > Mock 模式下把当前登录用户视为审核人，本地也能把「发布 → 待审 → 驳回 → 修改重提 → 通过」整条链路跑通；云端真人权限见下方「活动审核」。
 
@@ -66,12 +68,18 @@ scripts/seed/lines.json           线路词库的「控制台导入」文件（J
 1. 在微信开发者工具中开通云开发，记录环境 ID；
 2. 把 `services/config.js` 的 `useMock` 改为 `false`，`useCloud` 改为 `true`，填入 `cloudEnv`；
 3. 在 `app.js` 的 `onLaunch` 中初始化：`wx.cloud.init({ env: config.cloudEnv, traceUser: true })`；
-4. 创建集合 `activities`、`users`、`banners`、`home_organizers`、`feedback`、`activity_comments`、`notifications`，权限按 PRD 8.7 设置（用户举报与意见反馈都落在 `feedback`，用 `kind` 区分：`feedback` / `report`；活动留言落在 `activity_comments`，站内通知落在 `notifications`，首页主办方配置落在 `home_organizers`，都只允许云函数读写，客户端不得直连）；
+4. 创建集合 `activities`、`articles`、`users`、`banners`、`home_organizers`、`feedback`、`activity_comments`、`notifications`，权限按 PRD 8.7 设置（活动资讯落在 `articles`，只能由 `admin` 云函数写入、由 `activity` 云函数公开读取；用户举报与意见反馈都落在 `feedback`，用 `kind` 区分：`feedback` / `report`；活动留言落在 `activity_comments`，站内通知落在 `notifications`，首页主办方配置落在 `home_organizers`，都只允许云函数读写，客户端不得直连）；
 5. 新建 `cloudfunctions/activity` 云函数（Node.js），按 `services/api.js` 中 `cloudApi` 的 action 名实现路由，返回结构失败为 `{ code, message }`、成功为业务数据；
 6. 在 `project.config.json` 中补充 `"cloudfunctionRoot": "cloudfunctions/"` 后部署云函数。
 7. 二维码文字识别依赖云开发「服务市场」的文字识别 OCR 额度：在云开发控制台开通/续购 OCR 套餐；错误 `101003 not enough market quota` 表示额度不足，此时发布页静默降级为手写，不展示失败文案，不影响发布。
 
 前端页面逻辑不依赖具体数据来源，切换开关即可，无需改动页面代码。
+
+## 活动资讯
+
+活动资讯是底部独立 Tab，普通用户和游客只能浏览、搜索、查看详情与分享。发布、编辑、删除入口只在「我的 → 活动审核 → 活动资讯管理」中对管理员开放，`admin` 云函数会再次校验管理员身份。文章字段包括标题、摘要、封面、正文、作者快照、发布时间、更新时间和阅读数；公开接口不返回管理员 openid。
+
+云开发模式下需要新建 `articles` 集合，并将 `activity` 与 `admin` 两个云函数都重新部署。`articles` 集合权限应设为客户端不可读写，所有访问都经云函数完成。
 
 ## 隐私与合规
 

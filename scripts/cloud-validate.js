@@ -9,11 +9,14 @@
  */
 const path = require('path')
 const Module = require('module')
+const https = require('https')
+const { PassThrough } = require('stream')
 
 /* ------------------------------ 内存版 wx-server-sdk ------------------------------ */
 
 const store = {
   activities: [],
+  articles: [],
   users: [],
   banners: [],
   feedback: [],
@@ -356,6 +359,10 @@ const fakeCloud = {
     const list = fileList || []
     deletedFiles.push.apply(deletedFiles, list)
     return { fileList: list.map((fileID) => ({ fileID, status: 0, errMsg: 'ok' })) }
+  },
+  async uploadFile({ cloudPath, fileContent }) {
+    if (!fileContent || !fileContent.length) throw new Error('empty upload')
+    return { fileID: `cloud://test/${cloudPath}` }
   },
   openapi: {
     phonenumber: {
@@ -738,6 +745,293 @@ async function run() {
   const pending = seedActivity({ _id: 'act_pending', title: '待审活动', auditStatus: 'pending' })
   const rejected = seedActivity({ _id: 'act_rejected', title: '被驳回活动', auditStatus: 'rejected' })
   const approved = seedActivity({ _id: 'act_approved', title: '已通过活动', auditStatus: 'approved' })
+
+  /* ---------- 活动资讯：公开只读，管理员发布 / 编辑 / 删除 ---------- */
+  const articleDenied = await callAdmin(
+    'articleSave',
+    {
+      form: {
+        title: '普通用户不能发布',
+        summary: '',
+        content: '正文',
+        cover: '',
+      },
+    },
+    OTHER
+  )
+  log(articleDenied.code === 'FORBIDDEN', '活动资讯：普通用户不能发布文章')
+
+  const articleCreated = await callAdmin(
+    'articleSave',
+    {
+      form: {
+        title: '秋日活动指南',
+        summary: '路线与装备说明',
+        content: '这是管理员维护的活动资讯正文。',
+        cover: '',
+      },
+    },
+    ADMIN
+  )
+  log(
+    !!articleCreated.id &&
+      articleCreated.title === '秋日活动指南' &&
+      articleCreated.status === 'published',
+    '活动资讯：管理员可以发布文章'
+  )
+
+  const articleList = await callActivity('articles', { pageIndex: 0, pageSize: 10 }, OTHER)
+  log(
+    articleList.total === 1 &&
+      articleList.list.length === 1 &&
+      articleList.list[0].id === articleCreated.id,
+    '活动资讯：登录用户与游客都能读取公开文章'
+  )
+  log(
+    articleList.list[0].isPinned === false && articleList.list[0].pinTime === 0,
+    '活动资讯：历史文章默认未置顶'
+  )
+
+  const articleDetail = await callActivity(
+    'articleDetail',
+    { id: articleCreated.id, countView: true },
+    OTHER
+  )
+  log(
+    articleDetail && articleDetail.viewCount === 1 && articleDetail.content === '这是管理员维护的活动资讯正文。',
+    '活动资讯：详情可读且浏览数递增'
+  )
+
+  const articleUpdated = await callAdmin(
+    'articleSave',
+    {
+      id: articleCreated.id,
+      form: {
+        title: '秋日活动指南（更新）',
+        summary: '更新摘要',
+        content: '更新后的正文。',
+        cover: '',
+      },
+    },
+    ADMIN
+  )
+  log(
+    articleUpdated.id === articleCreated.id &&
+      store.articles.filter((item) => item._id === articleCreated.id)[0].title === '秋日活动指南（更新）',
+    '活动资讯：管理员编辑后写回原文章'
+  )
+
+  const articlePinDenied = await callAdmin(
+    'articlePin',
+    { id: articleCreated.id, pinned: true },
+    OTHER
+  )
+  log(articlePinDenied.code === 'FORBIDDEN', '活动资讯：普通用户不能置顶文章')
+
+  const articleSecond = await callAdmin(
+    'articleSave',
+    {
+      form: {
+        title: '较新的露营指南',
+        summary: '另一篇用于验证置顶排序的资讯',
+        content: '第二篇活动资讯正文。',
+        cover: '',
+      },
+    },
+    ADMIN
+  )
+  const createdDoc = store.articles.filter((item) => item._id === articleCreated.id)[0]
+  const secondArticleDoc = store.articles.filter((item) => item._id === articleSecond.id)[0]
+  createdDoc.createTime = 1000
+  createdDoc.updateTime = 1000
+  secondArticleDoc.createTime = 2000
+  secondArticleDoc.updateTime = 2000
+
+  const originalNow = Date.now
+  try {
+    Date.now = () => 100000
+    const articlePinned = await callAdmin(
+      'articlePin',
+      { id: articleCreated.id, pinned: true },
+      ADMIN
+    )
+    Date.now = originalNow
+    const publicAfterPin = await callActivity(
+      'articles',
+      { pageIndex: 0, pageSize: 10, keyword: '指南' },
+      OTHER
+    )
+    const adminAfterPin = await callAdmin(
+      'articles',
+      { pageIndex: 0, pageSize: 10 },
+      ADMIN
+    )
+    log(
+      articlePinned.isPinned === true &&
+        articlePinned.pinTime === 100000 &&
+        publicAfterPin.list[0].id === articleCreated.id &&
+        adminAfterPin.list[0].id === articleCreated.id,
+      '活动资讯：置顶文章优先展示在公开与管理列表'
+    )
+
+    Date.now = () => 200000
+    const articleSecondPinned = await callAdmin(
+      'articlePin',
+      { id: articleSecond.id, pinned: true },
+      ADMIN
+    )
+    Date.now = originalNow
+    const publicAfterSecondPin = await callActivity(
+      'articles',
+      { pageIndex: 0, pageSize: 10, keyword: '指南' },
+      OTHER
+    )
+    log(
+      articleSecondPinned.pinTime === 200000 &&
+        publicAfterSecondPin.list[0].id === articleSecond.id &&
+        publicAfterSecondPin.list[1].id === articleCreated.id,
+      '活动资讯：多篇置顶按最近置顶时间倒序'
+    )
+
+    const articleSecondUnpinned = await callAdmin(
+      'articlePin',
+      { id: articleSecond.id, pinned: false },
+      ADMIN
+    )
+    await callAdmin('articlePin', { id: articleCreated.id, pinned: false }, ADMIN)
+    const publicAfterUnpin = await callActivity(
+      'articles',
+      { pageIndex: 0, pageSize: 10, keyword: '指南' },
+      OTHER
+    )
+    log(
+      articleSecondUnpinned.isPinned === false &&
+        articleSecondUnpinned.pinTime === 0 &&
+        publicAfterUnpin.list[0].id === articleSecond.id &&
+        publicAfterUnpin.list[1].id === articleCreated.id,
+      '活动资讯：取消置顶后恢复原有发布时间排序'
+    )
+  } finally {
+    Date.now = originalNow
+  }
+  await callAdmin('articleDelete', { id: articleSecond.id }, ADMIN)
+
+  const articleRemoved = await callAdmin('articleDelete', { id: articleCreated.id }, ADMIN)
+  const articleAfterDelete = await callActivity('articles', {}, OTHER)
+  log(
+    articleRemoved.removed === true && articleAfterDelete.total === 0,
+    '活动资讯：管理员删除后文章不再公开'
+  )
+
+  store.articles.push({
+    _id: 'route_sheet_cloud',
+    status: 'published',
+    isPinned: false,
+    pinTime: 0,
+    viewCount: 0,
+    title: '成都周边徒步路线大全',
+    summary: '路线表格',
+    content: '共 2 条路线',
+    contentHtml: '',
+    cover: '',
+    createTime: 3000,
+    updateTime: 3000,
+    spreadsheet: {
+      columns: [
+        { key: 'city', title: '城市', width: 11.4609 },
+        { key: 'routeName', title: '路线名称', width: 26.7109 },
+        { key: 'guideUrl', title: '攻略链接', width: 53.9727 },
+      ],
+      rows: [
+        ['彭州市', '杨家山', 'https://mp.weixin.qq.com/s/route-demo'],
+        ['大邑县', '大鹏村', ''],
+      ],
+    },
+  })
+  const routeSheetList = await callActivity(
+    'articles',
+    { pageIndex: 0, pageSize: 10, keyword: '杨家山' },
+    OTHER
+  )
+  const routeSheetDetail = await callActivity(
+    'articleDetail',
+    { id: 'route_sheet_cloud', countView: false },
+    OTHER
+  )
+  const routeSheetAdminList = await callAdmin(
+    'articles',
+    { pageIndex: 0, pageSize: 10 },
+    ADMIN
+  )
+  const routeSheetAdminItem = routeSheetAdminList.list.filter(
+    (item) => item.id === 'route_sheet_cloud'
+  )[0]
+  log(
+    routeSheetList.total === 1 &&
+      routeSheetList.list[0].id === 'route_sheet_cloud' &&
+      routeSheetList.list[0].spreadsheet === undefined,
+    '活动资讯：云端公开列表可按路线搜索，且不携带整张表格'
+  )
+  log(
+    routeSheetDetail &&
+      routeSheetDetail.spreadsheet &&
+      routeSheetDetail.spreadsheet.rows.length === 2,
+    '活动资讯：云端详情返回完整表格数据'
+  )
+  log(
+    !!routeSheetAdminItem && routeSheetAdminItem.spreadsheet === undefined,
+    '活动资讯：管理端列表不携带整张表格，避免拖慢审核台'
+  )
+  await callAdmin('articleDelete', { id: 'route_sheet_cloud' }, ADMIN)
+
+  const originalHttpsGet = https.get
+  https.get = function fakeHttpsGet(target, options, callback) {
+    const req = new PassThrough()
+    req.setTimeout = () => {}
+    req.destroy = (error) => {
+      if (error) req.emit('error', error)
+    }
+    const isArticle = String(target).indexOf('mp.weixin.qq.com/s/') > -1
+    const res = new PassThrough()
+    res.statusCode = 200
+    res.headers = isArticle
+      ? { 'content-type': 'text/html; charset=utf-8' }
+      : { 'content-type': 'image/jpeg' }
+    process.nextTick(() => {
+      callback(res)
+      res.end(
+        isArticle
+          ? `<h1 id="activity-name">公众号原文</h1><div id="js_content"><p>导入正文</p><p><img data-src="https://mmbiz.qpic.cn/demo.jpg"></p><script>bad()</script></div>`
+          : Buffer.from('fake-jpeg')
+      )
+    })
+    return req
+  }
+  let importedArticle
+  let importDenied
+  try {
+    importDenied = await callAdmin(
+      'articleImport',
+      { url: 'https://mp.weixin.qq.com/s/demo' },
+      OTHER
+    )
+    importedArticle = await callAdmin(
+      'articleImport',
+      { url: 'https://mp.weixin.qq.com/s/demo' },
+      ADMIN
+    )
+  } finally {
+    https.get = originalHttpsGet
+  }
+  log(importDenied.code === 'FORBIDDEN', '公众号导入：普通用户不能抓取和转存文章')
+  log(
+    importedArticle.title === '公众号原文' &&
+      importedArticle.contentHtml.indexOf('导入正文') > -1 &&
+      importedArticle.contentHtml.indexOf('bad()') === -1 &&
+      importedArticle.imageCount === 1 &&
+      importedArticle.contentHtml.indexOf('https://tmp.test/') > -1,
+    '公众号导入：管理员抓取正文、转存图片并下发预览地址'
+  )
 
   const home = await callActivity('home', { city: '' }, OTHER)
   const homeIds = home.hotList.concat(home.newestList).map((item) => item.id)

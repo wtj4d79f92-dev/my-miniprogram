@@ -2,6 +2,8 @@
   "pages": [
     "pages/home/home",
     "pages/square/index",
+    "pages/article/index",
+    "pages/article/detail/index",
     "pages/usercenter/index",
     "pages/activity/detail/index",
     "pages/activity/publish/index",
@@ -29,6 +31,10 @@
       {
         "pagePath": "pages/square/index",
         "text": "广场"
+      },
+      {
+        "pagePath": "pages/article/index",
+        "text": "活动资讯"
       },
       {
         "pagePath": "pages/usercenter/index",

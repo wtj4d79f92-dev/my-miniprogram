@@ -362,6 +362,11 @@ Page({
       })
   },
 
+  openArticleManager() {
+    const manager = this.selectComponent('#article-manager')
+    if (manager) manager.open()
+  },
+
   closeOrganizers() {
     if (this.data.organizerSaving) return
     this.setData({ showOrganizers: false })

@@ -230,6 +230,30 @@ async function testDateSelectionUsesRuleBasedDefaultClock() {
   assert.strictEqual(context.data.timeValue, '08:00', '选择非当天日期后，具体时间应默认为上午八点')
 }
 
+async function testReturnDateUsesEveningDefaultClock() {
+  const context = createCalendarContext()
+  await context.open(new Date(2026, 10, 6, 18, 0, 0, 0).getTime(), {
+    withTime: true,
+    defaultTime: '18:00',
+  })
+
+  context.onSelect({
+    currentTarget: { dataset: { ts: new Date(2026, 10, 8, 0, 0, 0, 0).getTime() } },
+  })
+  assert.strictEqual(
+    context.data.timeValue,
+    '18:00',
+    '手动选择返程日期但未编辑具体时间时，应自动使用当天 18:00'
+  )
+
+  context.confirm()
+  assert.strictEqual(
+    new Date(context.lastEvent.detail.timestamp).getHours(),
+    18,
+    '返程日期确认后，回传时间应保留自动补上的 18:00'
+  )
+}
+
 async function testCalendarRejectsCollectionTimeNotAfterNow() {
   const now = new Date(2026, 10, 5, 10, 0, 0, 0).getTime()
   const selected = new Date(2026, 10, 5, 9, 30, 0, 0).getTime()
@@ -283,6 +307,29 @@ function testPublishOpensCalendarWithTimeAndCurrentThreshold() {
     openArgs.options.minTimeMessage,
     '集合时间必须晚于当前时间',
     '选择无效集合时间时应提示原因'
+  )
+}
+
+function testPublishOpensReturnCalendarWithEveningDefault() {
+  const startTime = new Date(2026, 10, 6, 8, 30, 0, 0).getTime()
+  let openArgs = null
+  const context = createPageContext(pageOptions[0])
+  context.data.form.startTime = startTime
+  context.data.form.endTime = new Date(2026, 10, 6, 18, 0, 0, 0).getTime()
+  context.selectComponent = () => ({
+    open(ts, options) {
+      openArgs = { ts, options }
+    },
+  })
+
+  context.openCalendar({
+    currentTarget: { dataset: { field: 'endTime' } },
+  })
+
+  assert.strictEqual(
+    openArgs.options.defaultTime,
+    '18:00',
+    '打开返程时间选择器时，应把 18:00 作为日期变更后的默认具体时间'
   )
 }
 
@@ -351,6 +398,34 @@ function testPublishMarksClockOnlyAfterTimeEdit() {
     context.data.form.startTimeHasClock,
     true,
     '编辑具体时间后，应将集合时间标记为已明确'
+  )
+}
+
+function testPublishShowsAutomaticReturnClock() {
+  const timestamp = new Date(2026, 10, 8, 18, 0, 0, 0).getTime()
+  const context = createPageContext(pageOptions[0])
+  context._dateField = 'endTime'
+
+  context.onDateConfirm({ detail: { timestamp, timeTouched: false } })
+
+  assert.strictEqual(
+    context.data.endLabel,
+    '11月08日 周日 18:00',
+    '只选择返程日期、不编辑具体时间时，界面应自动展示 18:00'
+  )
+}
+
+function testPublishShowsEditedReturnClock() {
+  const timestamp = new Date(2026, 10, 8, 17, 30, 0, 0).getTime()
+  const context = createPageContext(pageOptions[0])
+  context._dateField = 'endTime'
+
+  context.onDateConfirm({ detail: { timestamp, timeTouched: true } })
+
+  assert.strictEqual(
+    context.data.endLabel,
+    '11月08日 周日 17:30',
+    '主动编辑返程具体时间后，界面应展示用户选择的钟点'
   )
 }
 
@@ -693,6 +768,11 @@ function testDetailHidesUneditedCollectionClock() {
     '11月06日 周五',
     '用户未明确具体时间时，活动详情只展示集合日期'
   )
+  assert.strictEqual(
+    context.data.activity.endLabel,
+    '11月06日 周五 18:00',
+    '返程未手动修改具体时间时，活动详情仍应展示自动使用的 18:00'
+  )
 }
 
 async function run() {
@@ -702,12 +782,16 @@ async function run() {
   await testDateSelectionKeepsChosenClock()
   await testCalendarReportsWhetherTimeWasEdited()
   await testDateSelectionUsesRuleBasedDefaultClock()
+  await testReturnDateUsesEveningDefaultClock()
   await testCalendarRejectsCollectionTimeNotAfterNow()
   await testReturnTimeMayEqualCollectionTime()
   testPublishOpensCalendarWithTimeAndCurrentThreshold()
+  testPublishOpensReturnCalendarWithEveningDefault()
   testActivityDateTimeFormatIncludesClock()
   testPublishLabelsShowSelectedClock()
   testPublishMarksClockOnlyAfterTimeEdit()
+  testPublishShowsAutomaticReturnClock()
+  testPublishShowsEditedReturnClock()
   await testEditFormRestoresWhetherClockWasExplicit()
   await testEditFormTreatsMissingClockMarkerAsNotChosen()
   testNewActivityDefaultsToMorningClock()
